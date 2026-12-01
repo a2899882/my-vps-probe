@@ -164,3 +164,22 @@ func TestMakeWebSocketURLRejectsEmptyAddress(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 }
+
+func TestNextPingWaitAlignsClockAndQuickRetries(t *testing.T) {
+	now := time.Unix(1003, 0)
+	if got := nextPingWait(10, false, time.Unix(1000, 0), now); got != 7*time.Second {
+		t.Fatalf("10s aligned wait = %v, want 7s", got)
+	}
+	if got := nextPingWait(5, false, time.Unix(1000, 0), now); got != 2*time.Second {
+		t.Fatalf("5s aligned wait = %v, want 2s", got)
+	}
+	if got := nextPingWait(60, true, time.Unix(1000, 0), time.Unix(1005, 0)); got != 10*time.Second {
+		t.Fatalf("60s failed quick-retry wait = %v, want 10s", got)
+	}
+	if pingDialTimeout(5) != 1200*time.Millisecond || pingDialTimeout(10) != 1200*time.Millisecond {
+		t.Fatal("high-frequency dial timeout should be 1200ms")
+	}
+	if pingDialTimeout(60) != 1500*time.Millisecond {
+		t.Fatal("default dial timeout should be 1500ms")
+	}
+}

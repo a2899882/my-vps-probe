@@ -406,3 +406,42 @@ test('admin ping v4/v6 switches, interval selection, and return route config rou
   assert.equal(saved.return_route.confirm_count, 3);
   assert.equal(api.notificationKind('return_route_change'), '三网回程线路变动');
 });
+
+test('sub-minute Ping intervals (5/10/30/60s) align card labels, bar tooltips, summaries, and realtime trend axis', async () => {
+  const { api, charts } = trendUI(async () => ({ ok: true, json: async () => [
+    { ts: 1788580800, step_seconds: 10, target: '广东联通', delay: 165, loss: 0, samples: 1 },
+    { ts: 1788580800, step_seconds: 10, target: '深圳电信', delay: 140, loss: 0, samples: 1 },
+    { ts: 1788580810, step_seconds: 10, target: '广东联通', delay: 170, loss: 0, samples: 1 },
+    { ts: 1788580810, step_seconds: 10, target: '深圳电信', delay: 145, loss: 0, samples: 1 }
+  ] }));
+  api.pingConfig.value = { enable_v4: true, enable_v6: true, interval_seconds: 10 };
+  const node = {
+    id: 'n1',
+    name: 'US GIA',
+    status: {
+      is_online: true,
+      card_ping_statuses: [
+        { target_name: '深圳电信', ip_version: 'v4', interval_seconds: 10, history_60: Array(60).fill(142), history_loss_60: Array(60).fill(0), history_start: 1788580210, sample_minutes: 60, success_minutes: 60, avg_delay_1h: 142, loss_rate_1h: 0, has_current: true, current_delay: 145, current_at: 1788580810 },
+        { target_name: '广东联通', ip_version: 'v4', interval_seconds: 10, history_60: Array(60).fill(168), history_loss_60: Array(60).fill(0), history_start: 1788580210, sample_minutes: 60, success_minutes: 60, avg_delay_1h: 168, loss_rate_1h: 0, has_current: true, current_delay: 170, current_at: 1788580810 }
+      ]
+    }
+  };
+  assert.equal(api.cardPingBadge(node), 'TCP · 10s / 近10分');
+  assert.match(api.cardPingTooltip(node), /每 10 秒/);
+  assert.match(api.cardPingTooltip(node), /窗口近 10 分钟/);
+  const p = node.status.card_ping_statuses[0];
+  assert.match(api.barTitle(145, p, 59), /10s 探测 145\.0 ms/);
+  assert.match(api.barTitle(null, p, 0), /该 10 秒窗口/);
+  assert.match(api.pingSummary(p), /近 10 分钟（每 10 秒）/);
+  assert.match(api.pingSummary(p), /最近探测/);
+
+  api.detailNode.value = node;
+  api.trendMode.value = 'ping';
+  await api.loadTrend(0.25);
+  const option = charts[0].options[0];
+  // Series order must match card_ping_statuses order (深圳电信 before 广东联通), not SQL alpha order.
+  assert.deepEqual([...option.series.map(s => s.name)], ['深圳电信', '广东联通']);
+  // Realtime 10s x-axis labels must include seconds (HH:MM:SS).
+  assert.match(option.xAxis.data[0], /\d{2}:\d{2}:\d{2}$/);
+  assert.match(api.trendNote.value, /每 10 秒实时探测/);
+});

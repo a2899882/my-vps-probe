@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"my-vps-probe/common"
 )
 
 // Aggregate only the response; the minute-level archive is never rewritten.
@@ -20,6 +23,7 @@ type trendCacheEntry struct {
 	data []byte
 	at   time.Time
 	step int
+	ttl  time.Duration
 }
 
 var trendCache = struct {
@@ -27,27 +31,61 @@ var trendCache = struct {
 	entries map[string]trendCacheEntry
 }{entries: make(map[string]trendCacheEntry)}
 
+func invalidateTrendCache() {
+	trendCache.Lock()
+	trendCache.entries = make(map[string]trendCacheEntry)
+	trendCache.Unlock()
+}
+
 func trendStep(hours float64) int {
 	return int(math.Max(1, math.Ceil(hours*60/(trendPointLimit-1)))) * 60
+}
+
+func trendCacheTTL(step int) time.Duration {
+	if step > 0 && step < 60 {
+		ttl := time.Duration(step/2) * time.Second
+		if ttl < 2*time.Second {
+			return 2 * time.Second
+		}
+		if ttl > 5*time.Second {
+			return 5 * time.Second
+		}
+		return ttl
+	}
+	return 15 * time.Second
 }
 
 func cachedTrend(key string, now time.Time) (trendCacheEntry, bool) {
 	trendCache.Lock()
 	defer trendCache.Unlock()
 	entry, ok := trendCache.entries[key]
-	return entry, ok && now.Sub(entry.at) < 15*time.Second
+	if !ok {
+		return entry, false
+	}
+	ttl := entry.ttl
+	if ttl <= 0 {
+		ttl = 15 * time.Second
+	}
+	return entry, now.Sub(entry.at) < ttl
 }
 
 func cacheTrend(key string, entry trendCacheEntry) {
 	if len(entry.data) > 1<<20 {
 		return
 	}
+	if entry.ttl <= 0 {
+		entry.ttl = trendCacheTTL(entry.step)
+	}
 	trendCache.Lock()
 	defer trendCache.Unlock()
 	total := len(entry.data)
 	delete(trendCache.entries, key)
 	for k, v := range trendCache.entries {
-		if entry.at.Sub(v.at) >= 15*time.Second {
+		ttl := v.ttl
+		if ttl <= 0 {
+			ttl = 15 * time.Second
+		}
+		if entry.at.Sub(v.at) >= ttl {
 			delete(trendCache.entries, k)
 		} else {
 			total += len(v.data)
@@ -67,6 +105,172 @@ func cacheTrend(key string, entry trendCacheEntry) {
 	trendCache.entries[key] = entry
 }
 
+func buildSubMinutePingTrend(id string, targets []string, step int, hours float64, now time.Time) []map[string]interface{} {
+	cutoff := now.Unix() - int64(math.Round(hours*3600))
+	live := livePingSamplesForNode(id, cutoff)
+	if len(live) == 0 {
+		return nil
+	}
+	step64 := int64(step)
+	type bucketKey struct {
+		bucket int64
+		target string
+	}
+	agg := make(map[bucketKey]pingMinute)
+	bucketSet := make(map[int64]bool)
+	for _, target := range targets {
+		for _, s := range live[target] {
+			if s.Timestamp < cutoff || s.Timestamp > now.Unix() {
+				continue
+			}
+			b := s.Timestamp / step64 * step64
+			k := bucketKey{bucket: b, target: target}
+			v := agg[k]
+			v.Count++
+			if s.Delay >= 0 {
+				v.Success++
+				v.Sum += s.Delay
+			}
+			agg[k] = v
+			bucketSet[b] = true
+		}
+	}
+	if len(bucketSet) == 0 {
+		return nil
+	}
+	buckets := make([]int64, 0, len(bucketSet))
+	for b := range bucketSet {
+		buckets = append(buckets, b)
+	}
+	sort.Slice(buckets, func(i, j int) bool { return buckets[i] < buckets[j] })
+	points := make([]map[string]interface{}, 0, len(agg))
+	for _, b := range buckets {
+		tStr := time.Unix(b, 0).Format("2006-01-02 15:04:05")
+		for _, target := range targets {
+			v, ok := agg[bucketKey{bucket: b, target: target}]
+			if !ok || v.Count == 0 {
+				continue
+			}
+			delay, loss := v.values()
+			points = append(points, map[string]interface{}{
+				"step_seconds": step,
+				"time":         tStr,
+				"ts":           b,
+				"target":       target,
+				"delay":        delay,
+				"loss":         loss,
+				"samples":      int64(v.Count),
+			})
+		}
+	}
+	return points
+}
+
+func appendLivePingPoints(points []map[string]interface{}, id string, targets []string, step int, hours float64, now time.Time) []map[string]interface{} {
+	pending := pendingPingMinutesForServer(id)
+	if len(pending) == 0 || len(targets) == 0 {
+		return points
+	}
+	if step < 60 {
+		step = 60
+	}
+	step64 := int64(step)
+	cutoff := now.Unix() - int64(math.Round(hours*3600))
+	allowed := make(map[string]bool, len(targets))
+	targetOrder := make(map[string]int, len(targets))
+	for idx, t := range targets {
+		allowed[t] = true
+		targetOrder[t] = idx
+	}
+	type btKey struct {
+		bucket int64
+		target string
+	}
+	existing := make(map[btKey]int, len(points))
+	for i, p := range points {
+		ts, ok := numericValue(p["ts"])
+		name, _ := p["target"].(string)
+		if ok && name != "" {
+			existing[btKey{int64(ts), name}] = i
+		}
+	}
+	extraBuckets := make(map[btKey]pingMinute)
+	for k, v := range pending {
+		if !allowed[k.Target] || v.Count == 0 {
+			continue
+		}
+		minuteSec := k.Minute * 60
+		if minuteSec < cutoff || minuteSec > now.Unix() {
+			continue
+		}
+		b := minuteSec / step64 * step64
+		bk := btKey{b, k.Target}
+		acc := extraBuckets[bk]
+		acc.Count += v.Count
+		acc.Success += v.Success
+		acc.Sum += v.Sum
+		extraBuckets[bk] = acc
+	}
+	if len(extraBuckets) == 0 {
+		return points
+	}
+	for bk, v := range extraBuckets {
+		delay, loss := v.values()
+		if idx, ok := existing[bk]; ok {
+			oldCount, _ := numericValue(points[idx]["samples"])
+			oldLoss, _ := numericValue(points[idx]["loss"])
+			oldDelay, _ := numericValue(points[idx]["delay"])
+			if oldCount < 1 {
+				oldCount = 1
+			}
+			oldFailed := oldCount * oldLoss / 100.0
+			oldSuccess := oldCount - oldFailed
+			newSuccess := float64(v.Success)
+			newTotal := oldCount + float64(v.Count)
+			mergedLoss := 100.0 * (oldFailed + float64(v.Count-v.Success)) / newTotal
+			mergedDelay := -1.0
+			if oldSuccess+newSuccess > 0 {
+				delaySum := v.Sum
+				if oldDelay >= 0 && oldSuccess > 0 {
+					delaySum += oldDelay * oldSuccess
+				}
+				mergedDelay = delaySum / (oldSuccess + newSuccess)
+			}
+			points[idx]["delay"] = mergedDelay
+			points[idx]["loss"] = mergedLoss
+			points[idx]["samples"] = int64(math.Round(newTotal))
+			points[idx]["live"] = true
+			continue
+		}
+		points = append(points, map[string]interface{}{
+			"step_seconds": step,
+			"time":         time.Unix(bk.bucket, 0).Format("2006-01-02 15:04:05"),
+			"ts":           bk.bucket,
+			"target":       bk.target,
+			"delay":        delay,
+			"loss":         loss,
+			"samples":      int64(v.Count),
+			"live":         true,
+		})
+	}
+	sort.SliceStable(points, func(i, j int) bool {
+		ti, _ := numericValue(points[i]["ts"])
+		tj, _ := numericValue(points[j]["ts"])
+		if ti != tj {
+			return ti < tj
+		}
+		ni, _ := points[i]["target"].(string)
+		nj, _ := points[j]["target"].(string)
+		oi, oki := targetOrder[ni]
+		oj, okj := targetOrder[nj]
+		if oki && okj && oi != oj {
+			return oi < oj
+		}
+		return ni < nj
+	})
+	return points
+}
+
 func trendHistoryHandler(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -78,13 +282,14 @@ func trendHistoryHandler(kind string) http.HandlerFunc {
 		configMutex.RLock()
 		found := false
 		reportSeconds := appConfig.AgentReportSeconds
+		pingCfg := appConfig.Ping
 		for _, n := range appConfig.Nodes {
 			if n.ID == id {
 				found = true
 				break
 			}
 		}
-		tasks := pingTasksForNode(appConfig.PingTasks, id)
+		tasks := activePingTasksForNode(appConfig.PingTasks, pingCfg, id)
 		configMutex.RUnlock()
 		if !found {
 			writeAPIError(w, http.StatusNotFound, "节点不存在")
@@ -101,21 +306,47 @@ func trendHistoryHandler(kind string) http.HandlerFunc {
 				hours = 24
 			}
 		}
+		pingInterval := common.NormalizePingInterval(pingCfg.IntervalSeconds)
 		step := trendStep(hours)
+		useSubMinuteLive := kind == "ping" && hours <= 0.25 && pingInterval < 60
+		if useSubMinuteLive {
+			step = pingInterval
+		}
 		targets := make([]string, 0, len(tasks))
 		for _, task := range tasks {
 			targets = append(targets, task.Name)
 		}
 		targetKey, _ := json.Marshal(targets)
-		key := fmt.Sprintf("%s|%s|%g|%s", kind, id, hours, targetKey)
+		key := fmt.Sprintf("%s|%s|%g|%d|%s", kind, id, hours, step, targetKey)
 		now := time.Now()
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("X-History-Step-Seconds", strconv.Itoa(step))
 		if entry, ok := cachedTrend(key, now); ok {
+			w.Header().Set("X-History-Step-Seconds", strconv.Itoa(entry.step))
 			_, _ = w.Write(entry.data)
 			return
 		}
+		if useSubMinuteLive {
+			if len(targets) == 0 {
+				w.Header().Set("X-History-Step-Seconds", strconv.Itoa(step))
+				_, _ = w.Write([]byte("[]"))
+				return
+			}
+			if livePoints := buildSubMinutePingTrend(id, targets, step, hours, now); len(livePoints) > 0 {
+				data, err := json.Marshal(livePoints)
+				if err != nil {
+					writeAPIError(w, http.StatusInternalServerError, "历史数据编码失败")
+					return
+				}
+				w.Header().Set("X-History-Step-Seconds", strconv.Itoa(step))
+				cacheTrend(key, trendCacheEntry{data: data, at: now, step: step, ttl: trendCacheTTL(step)})
+				_, _ = w.Write(data)
+				return
+			}
+			// Fallback to minute archive when server just restarted and live ring is still empty.
+			step = trendStep(hours)
+		}
+		w.Header().Set("X-History-Step-Seconds", strconv.Itoa(step))
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
 		// Use SQLite's clock for both insertion and filtering. Comparing against a
@@ -191,13 +422,15 @@ func trendHistoryHandler(kind string) http.HandlerFunc {
 		}
 		if kind == "resource" {
 			points = appendLiveResourcePoint(points, id, step, reportSeconds, now)
+		} else if kind == "ping" {
+			points = appendLivePingPoints(points, id, targets, step, hours, now)
 		}
 		data, err := json.Marshal(points)
 		if err != nil {
 			writeAPIError(w, http.StatusInternalServerError, "历史数据编码失败")
 			return
 		}
-		cacheTrend(key, trendCacheEntry{data: data, at: now, step: step})
+		cacheTrend(key, trendCacheEntry{data: data, at: now, step: step, ttl: trendCacheTTL(step)})
 		_, _ = w.Write(data)
 	}
 }

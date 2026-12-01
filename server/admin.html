@@ -93,7 +93,7 @@
       <template v-if="tab==='ping'">
         <section class="panel section">
           <div class="section-head">
-            <div><div class="section-title">全局 TCP Ping 策略</div><div class="section-note">控制 IPv4 / IPv6 探测总开关及探测频率；高频探测（5/10/30秒）会在分钟内自动聚合均值与丢包率</div></div>
+            <div><div class="section-title">全局 TCP Ping 策略</div><div class="section-note">控制 IPv4 / IPv6 探测总开关及探测频率；5/10/30 秒模式下卡片与“实时”视图按所选秒级粒度展示，同时每分钟自动聚合均值与丢包率写入长期历史</div></div>
           </div>
           <div class="form-grid">
             <div class="notify-rule" :class="{enabled:cfg.ping.enable_v4}">
@@ -109,7 +109,7 @@
               <div class="seg-group">
                 <button v-for="sec in [5,10,30,60]" :key="sec" type="button" class="seg-pill mono" :class="{active:cfg.ping.interval_seconds===sec}" @click="cfg.ping.interval_seconds=sec">{{ sec }}秒</button>
               </div>
-              <div class="section-note" style="margin-top:8px">默认 60 秒；5/10 秒适合精准捕捉微抖动</div>
+              <div class="section-note" style="margin-top:8px">默认 60 秒（卡片近 60 分）；5/10/30 秒卡片展示近 5/10/30 分钟（共 60 格）</div>
             </div>
           </div>
         </section>

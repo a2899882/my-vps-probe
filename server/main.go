@@ -655,13 +655,16 @@ func main() {
 		for _, node := range nodeConfigs {
 			cardNodeIDs = append(cardNodeIDs, node.ID)
 		}
-		primeCardPingHistory(cardNodeIDs, now)
+		pingInterval := common.NormalizePingInterval(pingCfg.IntervalSeconds)
+		if pingInterval >= 60 {
+			primeCardPingHistory(cardNodeIDs, now)
+		}
 		nodes := make([]FrontendNode, 0, len(nodeConfigs))
 		for _, n := range nodeConfigs {
 			st := statuses[n.ID]
 			st.IsOnline = statusIsFresh(st, reportSeconds, now)
 			nodeTasks := activePingTasksForNode(pingTasks, pingCfg, n.ID)
-			st.CardPingStatuses = cardPingStatuses(n.ID, nodeTasks, st, reportSeconds, now)
+			st.CardPingStatuses = cardPingStatusesWithInterval(n.ID, nodeTasks, st, reportSeconds, pingInterval, now)
 			if rrCfg.Enabled && returnRouteAllowsNode(rrCfg, n.ID) {
 				st.ReturnRoutes = routeMonitor.enrich(n.ID, st.ReturnRoutes)
 			} else {

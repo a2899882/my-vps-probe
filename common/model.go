@@ -80,9 +80,10 @@ type AgentInstruction struct {
 }
 
 type CardPingStatus struct {
-	TargetName     string     `json:"target_name"`
-	IPVersion      string     `json:"ip_version,omitempty"`
-	History60      []*float64 `json:"history_60"`
+	TargetName      string     `json:"target_name"`
+	IPVersion       string     `json:"ip_version,omitempty"`
+	IntervalSeconds int        `json:"interval_seconds,omitempty"`
+	History60       []*float64 `json:"history_60"`
 	HistoryLoss60  []*float64 `json:"history_loss_60"`
 	HistoryStart   int64      `json:"history_start"`
 	SampleMinutes  int        `json:"sample_minutes"`

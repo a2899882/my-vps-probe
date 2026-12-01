@@ -240,7 +240,7 @@
       <div class="brand-mark" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 13h4l2-7 4 12 2-5h4"/><path d="M3 5h18v14H3z" opacity=".35"/></svg></div>
       <div style="min-width:0">
         <h1>{{ siteName }}</h1>
-        <div class="brand-sub"><span class="pulse"></span>实时监测中 · {{ lastUpdatedText }} · Ping {{ pingIntervalLabel }}</div>
+        <div class="brand-sub"><span class="pulse"></span>实时监测中 · {{ lastUpdatedText }} · Ping {{ pingIntervalSeconds }}s</div>
       </div>
     </div>
     <div class="top-actions">
@@ -322,7 +322,7 @@
   </div>
 
   <main v-if="pageNodes.length && viewMode==='card'" class="grid">
-    <article v-for="nd in pageNodes" :key="nd.id" v-memo="[nd,foldState[nd.id],cardIpFilter[nd.id],today]" class="node-card panel" :class="{offline:!isOnline(nd)}">
+    <article v-for="nd in pageNodes" :key="nd.id" v-memo="[nd,foldState[nd.id],cardIpFilter[nd.id],today,pingIntervalSeconds]" class="node-card panel" :class="{offline:!isOnline(nd)}">
       <div class="node-head">
         <div class="node-title">
           <span class="flag-box" :title="countryCode(nd)" v-html="flagHtml(countryCode(nd))"></span>
@@ -388,7 +388,7 @@
       <div class="ping-panel">
         <div class="ping-head">
           <span>网络质量</span>
-          <span class="protocol" :title="'TCP 探测间隔：'+pingIntervalLabel+' · 每格 1 分钟，共 60 分钟'">TCP · {{ pingIntervalLabel }}</span>
+          <span class="protocol" :title="cardPingTooltip(nd)">{{ cardPingBadge(nd) }}</span>
           <div v-if="hasBothIPVersions(nd)" class="ver-tabs">
             <button class="ver-tab" :class="{active:getCardIpFilter(nd)==='all'}" @click="setCardIpFilter(nd,'all')">全</button>
             <button class="ver-tab" :class="{active:getCardIpFilter(nd)==='v4'}" @click="setCardIpFilter(nd,'v4')">V4</button>
@@ -410,11 +410,11 @@
               <span class="v-badge" :class="ipVer(p)">{{ ipVer(p).toUpperCase() }}</span>
               <span style="overflow:hidden;text-overflow:ellipsis">{{ p.target_name }}</span>
             </span>
-            <div class="bars" :style="barStyle(p)" role="img" tabindex="0" :aria-label="p.target_name+'：最近 60 分钟，共 60 格，每格为该分钟一次探测结果，左右方向键查看'" @pointermove="inspectBar($event,p)" @focus="inspectBar($event,p,59)" @keydown.left.prevent="stepBar($event,p,-1)" @keydown.right.prevent="stepBar($event,p,1)"></div>
+            <div class="bars" :style="barStyle(p)" role="img" tabindex="0" :aria-label="p.target_name+'：最近 '+pingStep(p)+' 分钟，共 60 格，每格为 '+(pingStep(p)===60?'1 分钟':pingStep(p)+' 秒')+'探测结果，左右方向键查看'" @pointermove="inspectBar($event,p)" @focus="inspectBar($event,p,59)" @keydown.left.prevent="stepBar($event,p,-1)" @keydown.right.prevent="stepBar($event,p,1)"></div>
             <span class="ping-val mono" :class="pingTone(p)" :title="pingSummary(p)">{{ pingValue(p) }}</span>
           </div>
           <div class="loss">
-            <span v-for="p in visiblePings(nd)" :key="'loss-'+p.target_name" :class="lossTone(p)" :title="p.target_name+' · 近 60 分钟丢包率 '+lossText(p)">{{ shortName(p.target_name) }} {{ lossText(p) }}</span>
+            <span v-for="p in visiblePings(nd)" :key="'loss-'+p.target_name" :class="lossTone(p)" :title="p.target_name+' · 近 '+pingStep(p)+' 分钟丢包率 '+lossText(p)">{{ shortName(p.target_name) }} {{ lossText(p) }}</span>
           </div>
         </template>
         <div v-else class="ping-row" style="height:44px">
@@ -706,7 +706,12 @@ createApp({setup(){
   const filteredCardPings=n=>{const mode=getCardIpFilter(n),list=cardPings(n);return mode==='all'?list:list.filter(p=>ipVer(p)===mode)};
   const visiblePings=n=>{const list=filteredCardPings(n);return foldState.value[n.id]?list:list.slice(0,3)};
   const toggleFold=n=>foldState.value={...foldState.value,[n.id]:!foldState.value[n.id]};
-  const pingIntervalLabel=computed(()=>{const s=Number(pingConfig.value?.interval_seconds||60);return s===60?'60分钟':s+'s 探测'});
+  const pingIntervalSeconds=computed(()=>{const s=Number(pingConfig.value?.interval_seconds||60);return[5,10,30,60].includes(s)?s:60});
+  const pingIntervalLabel=computed(()=>pingIntervalSeconds.value+'s / 近'+pingIntervalSeconds.value+'分');
+  const pingStep=p=>{const s=Number(p?.interval_seconds||pingIntervalSeconds.value||60);return[5,10,30,60].includes(s)?s:60};
+  const cardInterval=n=>pingStep(cardPings(n)[0]);
+  const cardPingBadge=n=>{const s=cardInterval(n);return'TCP · '+s+'s / 近'+s+'分'};
+  const cardPingTooltip=n=>{const s=cardInterval(n);return'TCP 探测间隔：每 '+s+' 秒 · 共 60 格，每格 '+(s===60?'1 分钟':s+' 秒')+'，窗口近 '+s+' 分钟'};
 
   // Return route helpers
   const allNodeRoutes=n=>(st(n).return_routes||[]).filter(r=>r&&r.carrier);
@@ -728,9 +733,10 @@ createApp({setup(){
   const normalizedBars=p=>Array(Math.max(0,60-(p.history_60||[]).slice(-60).length)).fill(null).concat((p.history_60||[]).slice(-60));
   const barClass=(v,p,i)=>{if(v==null)return'missing';const loss=Number(p?.history_loss_60?.[i]||0);return v<0||loss>=100?'r':Number(v)>=150?'y':'g'};
   const minuteFormatter=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit'});
-  const barTitle=(v,p,i)=>{const ts=Number(p?.history_start||0)+i*60,t=ts?minuteFormatter.format(new Date(ts*1000)):'';if(v==null)return t+' · 此分钟未收到探测上报（离线、重启或尚未采集）';const loss=Number(p?.history_loss_60?.[i]??(v<0?100:0));if(v<0||loss>=100)return t+' · 断流 / 探测失败';return t+' · 一分钟探测 '+Number(v).toFixed(1)+' ms'};
+  const secondFormatter=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  const barTitle=(v,p,i)=>{const step=pingStep(p),ts=Number(p?.history_start||0)+i*step,t=ts?(step<60?secondFormatter:minuteFormatter).format(new Date(ts*1000)):'';if(v==null)return t+' · '+(step===60?'此分钟':'该 '+step+' 秒窗口')+'未收到探测上报（离线、重启或尚未采集）';const loss=Number(p?.history_loss_60?.[i]??(v<0?100:0));if(v<0||loss>=100)return t+' · 断流 / 探测失败';const lossPart=loss>0?' · 丢包 '+loss.toFixed(1)+'%':'';return step===60?(t+' · 一分钟探测 '+Number(v).toFixed(1)+' ms'+lossPart):(t+' · '+step+'s 探测 '+Number(v).toFixed(1)+' ms'+lossPart)};
   const pingAvg=p=>Number(p.avg_delay_1h||0),successMinutes=p=>{if(Number.isFinite(Number(p.success_minutes)))return Number(p.success_minutes);return normalizedBars(p).filter(v=>v!=null&&Number(v)>=0).length},pingValue=p=>successMinutes(p)>0?pingAvg(p).toFixed(0)+' ms':Number(p.sample_minutes||0)>0?'断流':'--',pingTone=p=>successMinutes(p)===0&&Number(p.sample_minutes||0)>0?'r':pingAvg(p)>=150?'y':'';
-  const pingSummary=p=>'右侧为近 60 分钟成功探测均值 '+(successMinutes(p)>0?pingAvg(p).toFixed(1)+' ms':'无')+' · 成功 '+successMinutes(p)+' 分钟 / 已采集 '+Number(p.sample_minutes||0)+' 分钟'+(p.has_current?' · 最新上报 '+new Date(p.current_at*1000).toLocaleTimeString()+' '+(p.current_delay<0?'断流':Number(p.current_delay).toFixed(1)+' ms'):'');
+  const pingSummary=p=>{const step=pingStep(p),unit=step===60?'分钟':'次',head='右侧为近 '+step+' 分钟'+(step<60?'（每 '+step+' 秒）':'')+'成功探测均值 '+(successMinutes(p)>0?pingAvg(p).toFixed(1)+' ms':'无')+' · 成功 '+successMinutes(p)+' '+unit+' / 已采集 '+Number(p.sample_minutes||0)+' '+unit;return head+(p.has_current?' · 最近探测 '+(p.current_at?secondFormatter.format(new Date(p.current_at*1000)):'')+' '+(p.current_delay<0?'断流':Number(p.current_delay).toFixed(1)+' ms'):'')};
   const lossRate=p=>Number(p.loss_rate_1h??0),lossText=p=>p.sample_minutes?lossRate(p).toFixed(1)+'%':'--',lossTone=p=>lossRate(p)>=10?'b':lossRate(p)>0?'w':'',shortName=n=>String(n||'').trim();
 
   const emptyPing=Object.freeze({history_60:[]}),barStyles=new WeakMap(),barArrays=new WeakMap();
@@ -796,7 +802,7 @@ createApp({setup(){
       siteName.value=d.site_name||'探针看板';document.title=siteName.value;
       servers.value=d.nodes||[];groupOrder.value=Array.isArray(d.group_order)?d.group_order:[];
       pingTasksMeta.value=Array.isArray(d.ping_tasks)?d.ping_tasks:[];
-      if(d.ping_config)pingConfig.value=d.ping_config;
+      if(d.ping_config){const prevInt=pingIntervalSeconds.value;pingConfig.value=d.ping_config;if(pingIntervalSeconds.value!==prevInt){trendCache.clear();if(detailNode.value&&trendMode.value==='ping'){scheduleDetailTimer();loadTrend(chartHours.value,true,true)}}}
       if(d.return_route_config)returnRouteConfig.value=d.return_route_config;
       if(detailNode.value){const latest=servers.value.find(n=>n.id===detailNode.value.id);if(latest)detailNode.value=latest;else closeDetail()}
       refreshSeconds.value=Math.max(2,Math.min(60,Number(d.refresh_seconds||3)));
@@ -813,7 +819,7 @@ createApp({setup(){
   const resizeCharts=()=>{cancelAnimationFrame(resizeFrame);resizeFrame=requestAnimationFrame(()=>{if(!detailNode.value)return;if(trendMode.value==='resource')Object.values(resourceCharts).forEach(c=>c.resize());else if(trendMode.value==='ping'&&pingChart)pingChart.resize()})};
   const makeSeries=(name,data,color)=>({id:name,name,type:'line',data,smooth:false,showSymbol:false,connectNulls:false,lineStyle:{width:1.9,color},areaStyle:{color,opacity:.07},itemStyle:{color}});
   const epoch=p=>Number(p.ts)||Date.parse(String(p.time).replace(' ','T'))/1000;
-  const timeLabel=ts=>{const d=new Date(ts*1000);return String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+' '+minuteFormatter.format(d)};
+  const timeLabel=(ts,step=60)=>{const d=new Date(ts*1000);return String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+' '+(Number(step)<60?secondFormatter:minuteFormatter).format(d)};
   const timeline=points=>{if(!points.length)return[];const step=Number(points[0].step_seconds)||60,first=epoch(points[0]),last=epoch(points[points.length-1]),times=[];if(!Number.isFinite(first)||!Number.isFinite(last))return[];for(let t=first;t<=last&&times.length<1000;t+=step)times.push(t);return times};
   const baseChart=(labels,colors,max)=>({animation:false,tooltip:{trigger:'axis',backgroundColor:colors.tip,borderColor:colors.line,textStyle:{color:colors.text,fontSize:12,fontWeight:500},confine:true},grid:{left:54,right:14,top:23,bottom:33},xAxis:{type:'category',data:labels,axisLabel:{color:colors.text,fontSize:11,fontWeight:500,hideOverlap:true},axisLine:{lineStyle:{color:colors.line}},axisTick:{show:false}},yAxis:{type:'value',max:max??null,axisLabel:{color:colors.text,fontSize:11,fontWeight:500},splitLine:{lineStyle:{color:colors.line}}}});
 
@@ -846,13 +852,22 @@ createApp({setup(){
     if(metaHit)return ipVer(metaHit);
     return /v6|ipv6/i.test(name)?'v6':'v4';
   };
+  const targetOrderIndex=name=>{
+    const cardList=detailNode.value?cardPings(detailNode.value):[];
+    const ci=cardList.findIndex(p=>p.target_name===name);
+    if(ci>=0)return ci;
+    const mi=pingTasksMeta.value.findIndex(t=>t.name===name);
+    if(mi>=0)return 1000+mi;
+    return 1e9;
+  };
   const preparePing=points=>{
     if(preparedPings.has(points))return preparedPings.get(points);
-    const times=timeline(points),byTarget=new Map();
+    const step=Number(points[0]?.step_seconds)||60,times=timeline(points),byTarget=new Map();
     for(const p of points){const name=p.target||'未知';if(!byTarget.has(name))byTarget.set(name,new Map());byTarget.get(name).set(epoch(p),p)}
+    const names=[...byTarget.keys()].sort((a,b)=>targetOrderIndex(a)-targetOrderIndex(b));
     const series=[];
-    for(const [name,values] of byTarget){let sum=0,valid=0,failed=0,total=0;const data=times.map(ts=>{const p=values.get(ts);if(!p)return null;const count=Number(p.samples)||1,loss=Number(p.loss??(p.delay<0?100:0));total+=count;failed+=count*loss/100;if(p.delay==null||Number(p.delay)<0||loss>=100)return null;const success=count*(1-loss/100);sum+=Number(p.delay)*success;valid+=success;return Number(p.delay)});series.push({name,ipVersion:targetIPVersion(name),data,smoothed:movingAverage(data),avg:valid?sum/valid:0,loss:total?failed/total*100:0})}
-    const prepared={labels:times.map(timeLabel),series};preparedPings.set(points,prepared);return prepared;
+    for(const name of names){const values=byTarget.get(name);let sum=0,valid=0,failed=0,total=0;const data=times.map(ts=>{const p=values.get(ts);if(!p)return null;const count=Number(p.samples)||1,loss=Number(p.loss??(p.delay<0?100:0));total+=count;failed+=count*loss/100;if(p.delay==null||Number(p.delay)<0||loss>=100)return null;const success=count*(1-loss/100);sum+=Number(p.delay)*success;valid+=success;return Number(p.delay)});series.push({name,ipVersion:targetIPVersion(name),data,smoothed:movingAverage(data),avg:valid?sum/valid:0,loss:total?failed/total*100:0})}
+    const prepared={labels:times.map(ts=>timeLabel(ts,step)),series,step};preparedPings.set(points,prepared);return prepared;
   };
   const setPingModalIpFilter=v=>{pingModalIpFilter.value=v;renderPingChart()};
   const renderPingChart=()=>{
@@ -876,20 +891,37 @@ createApp({setup(){
     }catch(e){routeHistory.value=[]}
     finally{routeHistoryLoading.value=false}
   };
-  const loadTrend=async(hours,force=false)=>{
+  const scheduleDetailTimer=()=>{
+    clearInterval(detailTimer);
+    if(!detailNode.value)return;
+    const ms=(trendMode.value==='ping'&&chartHours.value<=.25&&pingIntervalSeconds.value<60)?Math.max(5000,Math.min(15000,pingIntervalSeconds.value*1000)):15000;
+    detailTimer=setInterval(()=>{if(!document.hidden&&!trendLoading.value&&trendMode.value!=='route')loadTrend(chartHours.value,true,true)},ms);
+  };
+  const loadTrend=async(hours,force=false,silent=false)=>{
     chartHours.value=hours;if(!detailNode.value||trendMode.value==='route')return;
+    if(!silent)scheduleDetailTimer();
     const request=++trendRequest,id=detailNode.value.id,mode=trendMode.value,key=id+'|'+mode+'|'+hours;
     ++renderVersion;if(trendController)trendController.abort();trendController=new AbortController();const controller=trendController;
-    trendLoading.value=true;trendError.value='';
+    if(!silent)trendLoading.value=true;trendError.value='';
     try{
-      const cached=trendCache.get(key),fresh=!force&&cached&&Date.now()-cached.at<60000;
+      const cacheMs=(mode==='ping'&&hours<=.25&&pingIntervalSeconds.value<60)?Math.max(2000,Math.min(5000,pingIntervalSeconds.value*500)):60000;
+      const cached=trendCache.get(key),fresh=!force&&cached&&Date.now()-cached.at<cacheMs;
       const dataPromise=fresh?Promise.resolve(cached.points):fetch('/api/'+mode+'_history?server_id='+encodeURIComponent(id)+'&hours='+hours,{signal:controller.signal,cache:'no-store'}).then(async r=>{if(!r.ok)throw new Error('历史数据读取失败：'+r.status);const data=await r.json();if(!Array.isArray(data))throw new Error('历史数据格式无效');return data});
       const [,points]=await Promise.all([ensureECharts(),dataPromise]);
       if(request!==trendRequest||!detailNode.value||detailNode.value.id!==id)return;
-      const minuteCount=new Set(points.map(epoch).filter(Number.isFinite)).size;
-      if(!fresh){trendCache.delete(key);if(minuteCount>1){trendCache.set(key,{at:Date.now(),points});while(trendCache.size>12)trendCache.delete(trendCache.keys().next().value)}}
-      const minutes=Number(points[0]?.step_seconds||60)/60;
-      trendNote.value=minuteCount===1?'已记录首个分钟点，下一分钟形成连续曲线':points.length?(minutes>1?'每 '+minutes+' 分钟一组 · '+(mode==='resource'?'资源峰值':'延迟均值 / 丢包率'):'每分钟实际采样')+' · 空白表示断流或未采集；原始历史保留':'这个时间范围暂无历史数据，在线后按分钟记录';
+      const pointCount=new Set(points.map(epoch).filter(Number.isFinite)).size;
+      if(!fresh){trendCache.delete(key);if(pointCount>1){trendCache.set(key,{at:Date.now(),points});while(trendCache.size>12)trendCache.delete(trendCache.keys().next().value)}}
+      const step=Number(points[0]?.step_seconds||60),minutes=step/60;
+      if(pointCount===1){
+        trendNote.value=step<60?'已记录首个 '+step+' 秒探测点，下一周期形成连续曲线':'已记录首个分钟点，下一分钟形成连续曲线';
+      }else if(points.length){
+        if(step<60)trendNote.value='每 '+step+' 秒实时探测 · 空白表示断流或未采集；长期历史按分钟归档';
+        else if(minutes>1)trendNote.value='每 '+minutes+' 分钟一组 · '+(mode==='resource'?'资源峰值':'延迟均值 / 丢包率')+' · 空白表示断流或未采集；原始历史保留';
+        else if(mode==='ping'&&pingIntervalSeconds.value<60)trendNote.value='每分钟聚合（每 '+pingIntervalSeconds.value+' 秒探测） · 空白表示断流或未采集；原始历史保留';
+        else trendNote.value='每分钟实际采样 · 空白表示断流或未采集；原始历史保留';
+      }else{
+        trendNote.value='这个时间范围暂无历史数据，在线后按'+(mode==='ping'&&hours<=.25&&pingIntervalSeconds.value<60?pingIntervalSeconds.value+' 秒':'分钟')+'记录';
+      }
       if(mode==='resource')resourcePoints.value=points;else pingPoints.value=points;
       await nextTick();await afterPaint();if(request!==trendRequest)return;
       if(mode==='resource')await renderResourceCharts();else renderPingChart();
@@ -899,14 +931,14 @@ createApp({setup(){
   const setTrendMode=async mode=>{
     if(mode===trendMode.value)return;
     trendMode.value=mode;await nextTick();
-    if(mode==='route')return loadRouteHistory();return loadTrend(chartHours.value);
+    if(mode==='route'){clearInterval(detailTimer);return loadRouteHistory()}
+    scheduleDetailTimer();return loadTrend(chartHours.value);
   };
   const togglePingSeries=name=>{const item=pingLegend.value[name];if(!item)return;item.on=!item.on;if(pingChart)pingChart.dispatchAction({type:item.on?'legendSelect':'legendUnSelect',name})};
   const openDetail=async n=>{
     detailNode.value=n;trendMode.value='resource';chartHours.value=1;pingLegend.value={};pingModalIpFilter.value='all';routeHistory.value=[];
     document.body.style.overflow='hidden';await nextTick();if(detailNode.value?.id!==n.id)return;
-    loadTrend(1);clearInterval(detailTimer);
-    detailTimer=setInterval(()=>{if(!document.hidden&&!trendLoading.value&&trendMode.value!=='route')loadTrend(chartHours.value)},15000);
+    loadTrend(1);scheduleDetailTimer();
   };
   const closeDetail=()=>{++trendRequest;++renderVersion;if(trendController)trendController.abort();detailNode.value=null;trendLoading.value=false;clearInterval(detailTimer);disposeCharts();document.body.style.overflow=''};
   const handleKey=e=>{if(e.key==='Escape'&&detailNode.value)closeDetail()};
@@ -916,7 +948,7 @@ createApp({setup(){
   onMounted(()=>{applyTheme();tick();clockTimer=setInterval(tick,1000);fetchData();window.addEventListener('resize',resizeCharts);window.addEventListener('keydown',handleKey)});
   onUnmounted(()=>{clearTimeout(pollTimer);clearInterval(clockTimer);closeDetail();cancelAnimationFrame(resizeFrame);window.removeEventListener('resize',resizeCharts);window.removeEventListener('keydown',handleKey)});
 
-  return{trendLoading,trendError,trendNote,barStyle,inspectBar,stepBar,emptyPing,resourcePoints,pingPoints,servers,groupOrder,pingConfig,returnRouteConfig,siteName,theme,viewMode,keyword,statusFilter,sortBy,activeGroup,page,pageSize,now,today,loading,loadError,refreshSeconds,foldState,cardIpFilter,detailNode,trendMode,chartHours,pingLegend,pingSmooth,pingConnect,pingModalIpFilter,routeHistory,routeHistoryLoading,hourChoices,resourceCards,groupTabs,scopedServers,filteredServers,pageNodes,totalPages,onlineCnt,offlineCnt,availability,attentionCnt,expiringCnt,tcpBlockedCnt,totIn,totOut,spIn,spOut,lastUpdatedText,pingIntervalLabel,st,isOnline,isTCPBlocked,isExpiring,attention,fb,pct,expiryDate,expiryText,expiryTone,formatUptime,shortUptime,lastReportText,countryCode,flagEmoji,flagHtml,ipVer,meters,barColor,monthUsed,trafficPct,cardPings,hasBothIPVersions,getCardIpFilter,setCardIpFilter,filteredCardPings,visiblePings,toggleFold,allNodeRoutes,nodeRoutes,carrierShort,carrierName,routeTierClass,isRouteRecentlyChanged,hasRecentRouteChange,routeTitle,normalizedBars,barClass,barTitle,pingSummary,pingValue,pingTone,lossText,lossTone,shortName,selectGroup,toggleQuickStatus,pollDelay,fetchData,toggleTheme,setView,openDetail,closeDetail,setTrendMode,setPingModalIpFilter,loadTrend,loadRouteHistory,togglePingSeries,renderPingChart};
+  return{trendLoading,trendError,trendNote,barStyle,inspectBar,stepBar,emptyPing,resourcePoints,pingPoints,servers,groupOrder,pingConfig,returnRouteConfig,siteName,theme,viewMode,keyword,statusFilter,sortBy,activeGroup,page,pageSize,now,today,loading,loadError,refreshSeconds,foldState,cardIpFilter,detailNode,trendMode,chartHours,pingLegend,pingSmooth,pingConnect,pingModalIpFilter,routeHistory,routeHistoryLoading,hourChoices,resourceCards,groupTabs,scopedServers,filteredServers,pageNodes,totalPages,onlineCnt,offlineCnt,availability,attentionCnt,expiringCnt,tcpBlockedCnt,totIn,totOut,spIn,spOut,lastUpdatedText,pingIntervalSeconds,pingIntervalLabel,pingStep,cardInterval,cardPingBadge,cardPingTooltip,st,isOnline,isTCPBlocked,isExpiring,attention,fb,pct,expiryDate,expiryText,expiryTone,formatUptime,shortUptime,lastReportText,countryCode,flagEmoji,flagHtml,ipVer,meters,barColor,monthUsed,trafficPct,cardPings,hasBothIPVersions,getCardIpFilter,setCardIpFilter,filteredCardPings,visiblePings,toggleFold,allNodeRoutes,nodeRoutes,carrierShort,carrierName,routeTierClass,isRouteRecentlyChanged,hasRecentRouteChange,routeTitle,normalizedBars,barClass,barTitle,pingSummary,pingValue,pingTone,lossText,lossTone,shortName,selectGroup,toggleQuickStatus,pollDelay,fetchData,toggleTheme,setView,openDetail,closeDetail,setTrendMode,setPingModalIpFilter,loadTrend,loadRouteHistory,togglePingSeries,renderPingChart};
 }}).mount('#app');
 </script>
 </body>

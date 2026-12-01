@@ -34,11 +34,113 @@ type PingTracker struct {
 }
 
 type pingSampler struct {
+	mu          sync.Mutex
 	bucket      int64
 	taskKey     string
 	lastProbeAt time.Time
 	results     []common.PingResult
 	trackers    map[string]*PingTracker
+}
+
+type pingScheduleConfig struct {
+	tasks []common.PingTask
+	cfg   common.PingConfig
+}
+
+func clonePingResults(src []common.PingResult) []common.PingResult {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]common.PingResult, len(src))
+	for i, r := range src {
+		r.History = append([]float64(nil), r.History...)
+		out[i] = r
+	}
+	return out
+}
+
+func (s *pingSampler) snapshot() []common.PingResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return clonePingResults(s.results)
+}
+
+func nextPingWait(interval int, allFailed bool, lastProbeAt, now time.Time) time.Duration {
+	interval = common.NormalizePingInterval(interval)
+	interval64 := int64(interval)
+	nextTick := time.Unix((now.Unix()/interval64+1)*interval64, 0)
+	wait := nextTick.Sub(now)
+	if wait < 50*time.Millisecond {
+		wait = 50 * time.Millisecond
+	}
+	if interval >= 30 && allFailed && !lastProbeAt.IsZero() {
+		retryWait := 15*time.Second - now.Sub(lastProbeAt)
+		if retryWait < 50*time.Millisecond {
+			retryWait = 50 * time.Millisecond
+		}
+		if retryWait < wait {
+			return retryWait
+		}
+	}
+	return wait
+}
+
+func (s *pingSampler) startAsync(initial pingScheduleConfig, cfgUpdates <-chan pingScheduleConfig, ready chan<- struct{}, stop <-chan struct{}) {
+	go func() {
+		cur := initial
+		notify := func() {
+			select {
+			case ready <- struct{}{}:
+			default:
+			}
+		}
+		runOnce := func() {
+			prevAt := s.lastSampledAt()
+			_ = s.resultsForConfig(cur.tasks, cur.cfg, time.Now())
+			if s.lastSampledAt() != prevAt {
+				notify()
+			}
+		}
+		runOnce()
+		for {
+			s.mu.Lock()
+			failed := allResultsFailed(s.results)
+			lastAt := s.lastProbeAt
+			s.mu.Unlock()
+			wait := nextPingWait(cur.cfg.IntervalSeconds, failed, lastAt, time.Now())
+			timer := time.NewTimer(wait)
+			select {
+			case <-stop:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				return
+			case nextCfg := <-cfgUpdates:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				cur = nextCfg
+				runOnce()
+			case <-timer.C:
+				runOnce()
+			}
+		}
+	}()
+}
+
+func (s *pingSampler) lastSampledAt() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.results) == 0 {
+		return 0
+	}
+	return s.results[0].SampledAt
 }
 
 var (
@@ -116,6 +218,26 @@ func connectAndReport(pings *pingSampler, routes *returnRouteSampler, lastMetric
 
 	updates := make(chan common.AgentInstruction, 1)
 	disconnected := make(chan struct{})
+	pingStop := make(chan struct{})
+	defer close(pingStop)
+	pingCfgCh := make(chan pingScheduleConfig, 1)
+	pingReady := make(chan struct{}, 1)
+	pushPingCfg := func(i common.AgentInstruction) {
+		cfg := pingScheduleConfig{tasks: append([]common.PingTask(nil), i.PingTasks...), cfg: i.PingConfig}
+		select {
+		case pingCfgCh <- cfg:
+		default:
+			select {
+			case <-pingCfgCh:
+			default:
+			}
+			select {
+			case pingCfgCh <- cfg:
+			default:
+			}
+		}
+	}
+	pings.startAsync(pingScheduleConfig{tasks: append([]common.PingTask(nil), instr.PingTasks...), cfg: instr.PingConfig}, pingCfgCh, pingReady, pingStop)
 	go func() {
 		defer close(disconnected)
 		for {
@@ -146,6 +268,7 @@ func connectAndReport(pings *pingSampler, routes *returnRouteSampler, lastMetric
 		select {
 		case instr = <-updates:
 			maybeSelfUpdate(instr)
+			pushPingCfg(instr)
 		case <-disconnected:
 			return
 		default:
@@ -203,9 +326,9 @@ func connectAndReport(pings *pingSampler, routes *returnRouteSampler, lastMetric
 			networkState.observe(n, status.BootID, time.Now(), &status)
 		}
 
-		// Probe TCP Ping targets according to configured IPv4/IPv6 switches and
-		// interval (5/10/30/60s), and attach asynchronous return-route results.
-		status.PingStatuses = pings.resultsForConfig(instr.PingTasks, instr.PingConfig, time.Now())
+		// Attach latest asynchronously probed TCP Ping results (exact 5/10/30/60s
+		// clock-aligned schedule without blocking resource/network reporting).
+		status.PingStatuses = pings.snapshot()
 		if routes != nil {
 			status.ReturnRoutes = routes.resultsFor(instr.ReturnRoute, time.Now())
 		}
@@ -223,12 +346,49 @@ func connectAndReport(pings *pingSampler, routes *returnRouteSampler, lastMetric
 		select {
 		case instr = <-updates:
 			maybeSelfUpdate(instr)
+			pushPingCfg(instr)
 			if !timer.Stop() {
-				<-timer.C
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		case <-pingReady:
+			if time.Since(iterationStarted) >= time.Second {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+			} else {
+				select {
+				case instr = <-updates:
+					maybeSelfUpdate(instr)
+					pushPingCfg(instr)
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+				case <-disconnected:
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					return
+				case <-timer.C:
+				}
 			}
 		case <-disconnected:
 			if !timer.Stop() {
-				<-timer.C
+				select {
+				case <-timer.C:
+				default:
+				}
 			}
 			return
 		case <-timer.C:
@@ -289,48 +449,69 @@ func (s *pingSampler) resultsFor(tasks []common.PingTask, now time.Time) []commo
 	return s.resultsForConfig(tasks, common.PingConfig{IntervalSeconds: 60}, now)
 }
 
+func pingDialTimeout(interval int) time.Duration {
+	if interval <= 10 {
+		return 1200 * time.Millisecond
+	}
+	return 1500 * time.Millisecond
+}
+
 func (s *pingSampler) resultsForConfig(tasks []common.PingTask, cfg common.PingConfig, now time.Time) []common.PingResult {
 	interval := common.NormalizePingInterval(cfg.IntervalSeconds)
 	activeTasks := filterActivePingTasks(tasks, cfg)
 	if len(activeTasks) == 0 {
+		s.mu.Lock()
 		s.trackers = make(map[string]*PingTracker)
 		s.results = nil
 		s.taskKey = ""
 		s.bucket = -1
+		s.mu.Unlock()
 		return nil
 	}
 
 	bucket := now.Unix() / int64(interval)
 	key := pingTaskKey(activeTasks, interval)
-	if s.bucket == bucket && s.taskKey == key {
-		if interval >= 30 && !s.lastProbeAt.IsZero() && allResultsFailed(s.results) && now.Sub(s.lastProbeAt) >= 15*time.Second {
-			probes := runPingTasks(activeTasks)
-			s.lastProbeAt = now
-			sampledAt := now.Unix()
-			for i, task := range activeTasks {
-				tracker, ok := s.trackers[task.Name]
-				if !ok {
-					continue
-				}
-				if probes[i].success {
-					tracker.Last = probes[i].delay
-				} else {
-					tracker.Last = -1
-				}
-				if len(tracker.History) > 0 {
-					tracker.History[len(tracker.History)-1] = tracker.Last
-				}
-				avg, loss := summarizePingHistory(tracker.History)
-				if i < len(s.results) {
-					s.results[i] = common.PingResult{
-						TargetName:   task.Name,
-						IPVersion:    common.NormalizeIPVersion(task.IPVersion),
-						CurrentDelay: tracker.Last,
-						AvgDelay:     avg,
-						LossRate:     loss,
-						SampledAt:    sampledAt,
-						History:      append([]float64(nil), tracker.History...),
-					}
+
+	s.mu.Lock()
+	sameBucket := s.bucket == bucket && s.taskKey == key
+	shouldQuickRetry := sameBucket && interval >= 30 && !s.lastProbeAt.IsZero() && allResultsFailed(s.results) && now.Sub(s.lastProbeAt) >= 15*time.Second
+	if sameBucket && !shouldQuickRetry {
+		cached := s.results
+		s.mu.Unlock()
+		return cached
+	}
+	s.mu.Unlock()
+
+	probes := runPingTasksWithTimeout(activeTasks, pingDialTimeout(interval))
+	sampledAt := now.Unix()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if shouldQuickRetry && s.bucket == bucket && s.taskKey == key {
+		s.lastProbeAt = now
+		for i, task := range activeTasks {
+			tracker, ok := s.trackers[task.Name]
+			if !ok {
+				continue
+			}
+			if probes[i].success {
+				tracker.Last = probes[i].delay
+			} else {
+				tracker.Last = -1
+			}
+			if len(tracker.History) > 0 {
+				tracker.History[len(tracker.History)-1] = tracker.Last
+			}
+			avg, loss := summarizePingHistory(tracker.History)
+			if i < len(s.results) {
+				s.results[i] = common.PingResult{
+					TargetName:   task.Name,
+					IPVersion:    common.NormalizeIPVersion(task.IPVersion),
+					CurrentDelay: tracker.Last,
+					AvgDelay:     avg,
+					LossRate:     loss,
+					SampledAt:    sampledAt,
+					History:      append([]float64(nil), tracker.History...),
 				}
 			}
 		}
@@ -347,7 +528,7 @@ func (s *pingSampler) resultsForConfig(tasks []common.PingTask, cfg common.PingC
 		}
 	}
 	s.trackers = newTrackers
-	s.results = buildPingResults(activeTasks, runPingTasks(activeTasks), s.trackers, now.Unix())
+	s.results = buildPingResults(activeTasks, probes, s.trackers, sampledAt)
 	s.bucket, s.taskKey, s.lastProbeAt = bucket, key, now
 	return s.results
 }
@@ -501,6 +682,10 @@ type pingProbe struct {
 }
 
 func runPingTasks(tasks []common.PingTask) []pingProbe {
+	return runPingTasksWithTimeout(tasks, 1500*time.Millisecond)
+}
+
+func runPingTasksWithTimeout(tasks []common.PingTask, timeout time.Duration) []pingProbe {
 	results := make([]pingProbe, len(tasks))
 	var wg sync.WaitGroup
 	limit := make(chan struct{}, 8)
@@ -509,7 +694,7 @@ func runPingTasks(tasks []common.PingTask) []pingProbe {
 		go func(index int, target, ipVer string) {
 			defer wg.Done()
 			limit <- struct{}{}
-			results[index].delay, results[index].success = tcpPing(target, ipVer)
+			results[index].delay, results[index].success = tcpPingWithTimeout(target, ipVer, timeout)
 			<-limit
 		}(i, task.Host, common.NormalizeIPVersion(task.IPVersion))
 	}
@@ -573,9 +758,16 @@ func normalizeTCPTarget(raw string) string {
 }
 
 func tcpPing(host, ipVersion string) (float64, bool) {
+	return tcpPingWithTimeout(host, ipVersion, 1500*time.Millisecond)
+}
+
+func tcpPingWithTimeout(host, ipVersion string, timeout time.Duration) (float64, bool) {
 	addr := normalizeTCPTarget(host)
 	if addr == "" {
 		return 0, false
+	}
+	if timeout <= 0 {
+		timeout = 1500 * time.Millisecond
 	}
 	network := "tcp4"
 	if common.NormalizeIPVersion(ipVersion) == "v6" {
@@ -583,7 +775,7 @@ func tcpPing(host, ipVersion string) (float64, bool) {
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		start := time.Now()
-		conn, err := net.DialTimeout(network, addr, 1500*time.Millisecond)
+		conn, err := net.DialTimeout(network, addr, timeout)
 		if err == nil {
 			conn.Close()
 			ms := math.Round(float64(time.Since(start).Microseconds())/100.0) / 10.0

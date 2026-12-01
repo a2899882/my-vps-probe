@@ -280,7 +280,9 @@ func hotPushAllAgentsWithUpdate(forceUpdate bool) {
 		}
 	}
 	mapMutex.Unlock()
+	prunePingStateForNodes(nodeNameMap)
 	invalidateCardPingCache()
+	invalidateTrendCache()
 
 	connMutex.Lock()
 	connections := make(map[string]*agentConnection, len(activeConns))

@@ -34,33 +34,136 @@ func (p pingMinute) values() (float64, float64) {
 	return delay, loss
 }
 
+type pingLiveSample struct {
+	Timestamp int64
+	Delay     float64
+}
+
+const maxLivePingSamplesPerTarget = 240
+
 // Aggregate real probe samples per target and UTC minute. When agents probe
 // faster than 60s (5/10/30s), SampledAt deduplicates repeated status ticks
-// while folding each genuinely new probe into the minute's average and loss.
+// while folding each genuinely new probe into the minute's average and loss,
+// and retaining a bounded in-memory ring for sub-minute cards and live charts.
 var pingFlushMu sync.Mutex
 
 var pingBuffer = struct {
 	sync.RWMutex
 	items       map[pingMinuteKey]pingMinute
 	lastSampled map[string]int64
+	live        map[string]map[string][]pingLiveSample
 }{
 	items:       make(map[pingMinuteKey]pingMinute),
 	lastSampled: make(map[string]int64),
+	live:        make(map[string]map[string][]pingLiveSample),
+}
+
+func resetPingBuffers() {
+	pingBuffer.Lock()
+	pingBuffer.items = make(map[pingMinuteKey]pingMinute)
+	pingBuffer.lastSampled = make(map[string]int64)
+	pingBuffer.live = make(map[string]map[string][]pingLiveSample)
+	pingBuffer.Unlock()
+}
+
+func prunePingStateForNodes(validNodes map[string]string) {
+	pingBuffer.Lock()
+	for id := range pingBuffer.live {
+		if _, ok := validNodes[id]; !ok {
+			delete(pingBuffer.live, id)
+		}
+	}
+	for k := range pingBuffer.lastSampled {
+		if sep := strings.IndexByte(k, 0); sep > 0 {
+			if _, ok := validNodes[k[:sep]]; !ok {
+				delete(pingBuffer.lastSampled, k)
+			}
+		}
+	}
+	pingBuffer.Unlock()
+}
+
+func resolveSampleTimestamp(sampledAt int64, now time.Time) int64 {
+	nowUnix := now.Unix()
+	if sampledAt <= 0 {
+		return nowUnix
+	}
+	diff := sampledAt - nowUnix
+	if diff < 0 {
+		diff = -diff
+	}
+	if diff <= 120 {
+		return sampledAt
+	}
+	return nowUnix
+}
+
+func appendLivePingSampleLocked(id, target string, ts int64, delay float64) {
+	if pingBuffer.live == nil {
+		pingBuffer.live = make(map[string]map[string][]pingLiveSample)
+	}
+	byTarget := pingBuffer.live[id]
+	if byTarget == nil {
+		byTarget = make(map[string][]pingLiveSample)
+		pingBuffer.live[id] = byTarget
+	}
+	series := byTarget[target]
+	if n := len(series); n > 0 && series[n-1].Timestamp == ts {
+		series[n-1].Delay = delay
+		byTarget[target] = series
+		return
+	}
+	series = append(series, pingLiveSample{Timestamp: ts, Delay: delay})
+	if len(series) > maxLivePingSamplesPerTarget {
+		series = series[len(series)-maxLivePingSamplesPerTarget:]
+	}
+	byTarget[target] = series
+}
+
+func livePingSamplesForNode(id string, cutoff int64) map[string][]pingLiveSample {
+	pingBuffer.RLock()
+	defer pingBuffer.RUnlock()
+	byTarget := pingBuffer.live[id]
+	if len(byTarget) == 0 {
+		return nil
+	}
+	out := make(map[string][]pingLiveSample, len(byTarget))
+	for target, series := range byTarget {
+		var copied []pingLiveSample
+		for _, s := range series {
+			if s.Timestamp >= cutoff {
+				copied = append(copied, s)
+			}
+		}
+		if len(copied) > 0 {
+			out[target] = copied
+		}
+	}
+	return out
 }
 
 func recordPingSamples(id string, pings []common.PingResult, now time.Time) {
 	pingBuffer.Lock()
 	defer pingBuffer.Unlock()
-	minute := now.Unix() / 60
+	if pingBuffer.items == nil {
+		pingBuffer.items = make(map[pingMinuteKey]pingMinute)
+	}
+	if pingBuffer.lastSampled == nil {
+		pingBuffer.lastSampled = make(map[string]int64)
+	}
 	for _, p := range pings {
 		if math.IsNaN(p.CurrentDelay) || math.IsInf(p.CurrentDelay, 0) {
 			continue
 		}
+		sampleTS := resolveSampleTimestamp(p.SampledAt, now)
+		minute := sampleTS / 60
 		key := pingMinuteKey{id, p.TargetName, minute}
 		sampleKey := id + "\x00" + p.TargetName
 		if p.SampledAt > 0 {
-			if pingBuffer.lastSampled[sampleKey] == p.SampledAt {
-				continue
+			if last, ok := pingBuffer.lastSampled[sampleKey]; ok {
+				if p.SampledAt == last || (p.SampledAt < last && last-p.SampledAt < 60) {
+					continue
+				}
 			}
 			pingBuffer.lastSampled[sampleKey] = p.SampledAt
 			v := pingBuffer.items[key]
@@ -70,6 +173,7 @@ func recordPingSamples(id string, pings []common.PingResult, now time.Time) {
 				v.Sum += p.CurrentDelay
 			}
 			pingBuffer.items[key] = v
+			appendLivePingSampleLocked(id, p.TargetName, sampleTS, p.CurrentDelay)
 			continue
 		}
 		// Legacy agents without SampledAt: retain first sample per minute.
@@ -82,6 +186,7 @@ func recordPingSamples(id string, pings []common.PingResult, now time.Time) {
 			v.Sum = p.CurrentDelay
 		}
 		pingBuffer.items[key] = v
+		appendLivePingSampleLocked(id, p.TargetName, sampleTS, p.CurrentDelay)
 	}
 }
 
@@ -91,6 +196,18 @@ func pendingPingMinutes() map[pingMinuteKey]pingMinute {
 	out := make(map[pingMinuteKey]pingMinute, len(pingBuffer.items))
 	for k, v := range pingBuffer.items {
 		out[k] = v
+	}
+	return out
+}
+
+func pendingPingMinutesForServer(id string) map[pingMinuteKey]pingMinute {
+	pingBuffer.RLock()
+	defer pingBuffer.RUnlock()
+	out := make(map[pingMinuteKey]pingMinute)
+	for k, v := range pingBuffer.items {
+		if k.Server == id {
+			out[k] = v
+		}
 	}
 	return out
 }
@@ -264,6 +381,16 @@ func primeCardPingHistory(ids []string, now time.Time) {
 }
 
 func cardPingStatuses(id string, tasks []common.PingTask, st common.ServerStatus, reportSeconds int, now time.Time) []common.CardPingStatus {
+	return cardPingStatusesWithInterval(id, tasks, st, reportSeconds, 60, now)
+}
+
+func cardPingStatusesWithInterval(id string, tasks []common.PingTask, st common.ServerStatus, reportSeconds int, intervalSeconds int, now time.Time) []common.CardPingStatus {
+	interval := common.NormalizePingInterval(intervalSeconds)
+	if interval < 60 {
+		startSlot := now.Unix()/int64(interval) - 59
+		live := livePingSamplesForNode(id, startSlot*int64(interval))
+		return buildSubMinuteCardPingStatuses(tasks, live, st, reportSeconds, interval, now)
+	}
 	minute := now.Unix() / 60
 	var entry cachedPingHistory
 	for {
@@ -287,6 +414,84 @@ func cardPingStatuses(id string, tasks []common.PingTask, st common.ServerStatus
 	return buildCardPingStatuses(id, tasks, entry.ByServer[id], buffer, st, reportSeconds, now)
 }
 
+func currentPingLookup(st common.ServerStatus, reportSeconds int, now time.Time) (map[string]float64, map[string]int64) {
+	current := make(map[string]float64)
+	sampledAt := make(map[string]int64)
+	if statusIsFresh(st, reportSeconds, now) {
+		for _, p := range st.PingStatuses {
+			current[p.TargetName] = p.CurrentDelay
+			if p.SampledAt > 0 {
+				sampledAt[p.TargetName] = resolveSampleTimestamp(p.SampledAt, now)
+			} else {
+				sampledAt[p.TargetName] = st.LastReport
+			}
+		}
+	}
+	return current, sampledAt
+}
+
+func buildSubMinuteCardPingStatuses(tasks []common.PingTask, live map[string][]pingLiveSample, st common.ServerStatus, reportSeconds int, interval int, now time.Time) []common.CardPingStatus {
+	interval64 := int64(interval)
+	startSlot := now.Unix()/interval64 - 59
+	current, sampledAt := currentPingLookup(st, reportSeconds, now)
+	out := make([]common.CardPingStatus, 0, len(tasks))
+	for _, task := range tasks {
+		p := common.CardPingStatus{
+			TargetName:      task.Name,
+			IPVersion:       common.NormalizeIPVersion(task.IPVersion),
+			IntervalSeconds: interval,
+			History60:       make([]*float64, 60),
+			HistoryLoss60:   make([]*float64, 60),
+			HistoryStart:    startSlot * interval64,
+		}
+		slots := make(map[int64]pingMinute)
+		for _, s := range live[task.Name] {
+			slot := s.Timestamp / interval64
+			if slot < startSlot || slot >= startSlot+60 {
+				continue
+			}
+			v := slots[slot]
+			v.Count++
+			if s.Delay >= 0 {
+				v.Success++
+				v.Sum += s.Delay
+			}
+			slots[slot] = v
+		}
+		valid := 0
+		sum, lossSum := 0.0, 0.0
+		for i := 0; i < 60; i++ {
+			v, ok := slots[startSlot+int64(i)]
+			if !ok || v.Count == 0 {
+				continue
+			}
+			delay, loss := v.values()
+			p.History60[i] = &delay
+			p.HistoryLoss60[i] = &loss
+			p.SampleMinutes++
+			lossSum += loss
+			if delay >= 0 {
+				valid++
+				sum += delay
+			}
+		}
+		if valid > 0 {
+			p.AvgDelay1H = sum / float64(valid)
+		}
+		p.SuccessMinutes = valid
+		if p.SampleMinutes > 0 {
+			p.LossRate1H = lossSum / float64(p.SampleMinutes)
+		}
+		if value, ok := current[task.Name]; ok {
+			p.HasCurrent = true
+			p.CurrentDelay = value
+			p.CurrentAt = sampledAt[task.Name]
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 func buildCardPingStatuses(id string, tasks []common.PingTask, points []pingHistoryPoint, pending map[pingMinuteKey]pingMinute, st common.ServerStatus, reportSeconds int, now time.Time) []common.CardPingStatus {
 	buckets := make(map[pingMinuteKey]pingHistoryPoint, len(points)+len(pending))
 	for _, p := range points {
@@ -300,20 +505,16 @@ func buildCardPingStatuses(id string, tasks []common.PingTask, points []pingHist
 		buckets[k] = pingHistoryPoint{k.Minute, k.Target, delay, loss}
 	}
 	start := now.Unix()/60 - 59
-	current := make(map[string]float64)
-	if statusIsFresh(st, reportSeconds, now) {
-		for _, p := range st.PingStatuses {
-			current[p.TargetName] = p.CurrentDelay
-		}
-	}
+	current, sampledAt := currentPingLookup(st, reportSeconds, now)
 	out := make([]common.CardPingStatus, 0, len(tasks))
 	for _, task := range tasks {
 		p := common.CardPingStatus{
-			TargetName:    task.Name,
-			IPVersion:     common.NormalizeIPVersion(task.IPVersion),
-			History60:     make([]*float64, 60),
-			HistoryLoss60: make([]*float64, 60),
-			HistoryStart:  start * 60,
+			TargetName:      task.Name,
+			IPVersion:       common.NormalizeIPVersion(task.IPVersion),
+			IntervalSeconds: 60,
+			History60:       make([]*float64, 60),
+			HistoryLoss60:   make([]*float64, 60),
+			HistoryStart:    start * 60,
 		}
 		valid := 0
 		sum, lossSum := 0.0, 0.0
@@ -342,7 +543,7 @@ func buildCardPingStatuses(id string, tasks []common.PingTask, points []pingHist
 		if value, ok := current[task.Name]; ok {
 			p.HasCurrent = true
 			p.CurrentDelay = value
-			p.CurrentAt = st.LastReport
+			p.CurrentAt = sampledAt[task.Name]
 		}
 		out = append(out, p)
 	}

@@ -201,3 +201,56 @@ func TestResourceTrendShortWindowsUseDatabaseClockWithoutMisleadingSingleton(t *
 		t.Fatalf("fresh node fabricated a one-point trend: %v / %s", err, w.Body.String())
 	}
 }
+
+func TestSubMinuteLivePingTrendAndPendingMinuteMerge(t *testing.T) {
+	notificationTestDB(t)
+	trendTestState(t)
+	enabledTrue, enabledFalse := true, false
+	appConfig.Ping = common.PingConfig{EnableV4: &enabledTrue, EnableV6: &enabledTrue, IntervalSeconds: 10}
+	appConfig.PingTasks = []common.PingTask{
+		{Name: "深圳电信", IPVersion: "v4", Enabled: &enabledTrue},
+		{Name: "广东联通", IPVersion: "v4", Enabled: &enabledTrue},
+		{Name: "停用目标", IPVersion: "v4", Enabled: &enabledFalse},
+	}
+	now := time.Now().UTC().Truncate(10 * time.Second)
+	for i := 3; i >= 1; i-- {
+		ts := now.Add(-time.Duration(i*10) * time.Second)
+		recordPingSamples("node-1", []common.PingResult{
+			{TargetName: "深圳电信", IPVersion: "v4", CurrentDelay: 120 + float64(i), SampledAt: ts.Unix()},
+			{TargetName: "广东联通", IPVersion: "v4", CurrentDelay: 160 + float64(i), SampledAt: ts.Unix()},
+			{TargetName: "停用目标", IPVersion: "v4", CurrentDelay: 99, SampledAt: ts.Unix()},
+		}, ts)
+	}
+
+	w := httptest.NewRecorder()
+	trendHistoryHandler("ping")(w, httptest.NewRequest("GET", "/api/ping_history?server_id=node-1&hours=0.25", nil))
+	if w.Code != 200 {
+		t.Fatalf("live ping trend failed: %d %s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("X-History-Step-Seconds"); got != "10" {
+		t.Fatalf("X-History-Step-Seconds = %q, want 10", got)
+	}
+	var livePts []map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &livePts); err != nil {
+		t.Fatal(err)
+	}
+	if len(livePts) != 6 {
+		t.Fatalf("expected 6 sub-minute points, got %d: %+v", len(livePts), livePts)
+	}
+	if livePts[0]["target"] != "深圳电信" || livePts[1]["target"] != "广东联通" {
+		t.Fatalf("target order not preserved: %v, %v", livePts[0]["target"], livePts[1]["target"])
+	}
+
+	w1h := httptest.NewRecorder()
+	trendHistoryHandler("ping")(w1h, httptest.NewRequest("GET", "/api/ping_history?server_id=node-1&hours=1", nil))
+	if w1h.Code != 200 {
+		t.Fatalf("1h ping trend failed: %d %s", w1h.Code, w1h.Body.String())
+	}
+	var hourPts []map[string]interface{}
+	if err := json.Unmarshal(w1h.Body.Bytes(), &hourPts); err != nil {
+		t.Fatal(err)
+	}
+	if len(hourPts) < 2 {
+		t.Fatalf("expected pending minute merged into 1h trend, got %d points", len(hourPts))
+	}
+}

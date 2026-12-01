@@ -25,16 +25,12 @@ func notificationTestDB(t *testing.T) *sql.DB {
 			t.Fatal(err)
 		}
 	}
-	pingBuffer.Lock()
-	pingBuffer.items = make(map[pingMinuteKey]pingMinute)
-	pingBuffer.Unlock()
+	resetPingBuffers()
 	invalidateCardPingCache()
 	t.Cleanup(func() {
 		db = old
 		database.Close()
-		pingBuffer.Lock()
-		pingBuffer.items = make(map[pingMinuteKey]pingMinute)
-		pingBuffer.Unlock()
+		resetPingBuffers()
 		invalidateCardPingCache()
 	})
 	return database
@@ -145,5 +141,67 @@ func TestBatchCardHistoryPartitionsNodes(t *testing.T) {
 	}
 	if len(got["missing"]) != 0 {
 		t.Fatalf("missing node received history: %+v", got["missing"])
+	}
+}
+
+func TestSubMinuteCardPingStatusesAndSampledAt(t *testing.T) {
+	notificationTestDB(t)
+	now := time.Date(2026, 12, 1, 21, 56, 45, 0, time.UTC)
+	tasks := []common.PingTask{{Name: "深圳电信", IPVersion: "v4"}}
+
+	samples := []struct {
+		at    time.Time
+		delay float64
+	}{
+		{time.Date(2026, 12, 1, 21, 56, 20, 0, time.UTC), 150},
+		{time.Date(2026, 12, 1, 21, 56, 30, 0, time.UTC), -1},
+		{time.Date(2026, 12, 1, 21, 56, 40, 0, time.UTC), 130},
+	}
+	for _, s := range samples {
+		res := []common.PingResult{{TargetName: "深圳电信", IPVersion: "v4", CurrentDelay: s.delay, SampledAt: s.at.Unix()}}
+		recordPingSamples("n1", res, s.at.Add(time.Second))
+		recordPingSamples("n1", res, s.at.Add(4*time.Second))
+	}
+
+	pending := pendingPingMinutesForServer("n1")
+	if len(pending) != 1 {
+		t.Fatalf("expected 1 minute bucket, got %d", len(pending))
+	}
+	for _, v := range pending {
+		delay, loss := v.values()
+		if v.Count != 3 || v.Success != 2 || delay != 140 || loss < 33.3 || loss > 33.4 {
+			t.Fatalf("unexpected minute aggregation: %+v delay=%v loss=%v", v, delay, loss)
+		}
+	}
+
+	st := common.ServerStatus{
+		IsOnline:   true,
+		LastReport: now.Unix(),
+		PingStatuses: []common.PingResult{{
+			TargetName:   "深圳电信",
+			IPVersion:    "v4",
+			CurrentDelay: 130,
+			SampledAt:    samples[2].at.Unix(),
+		}},
+	}
+	cards := cardPingStatusesWithInterval("n1", tasks, st, 3, 10, now)
+	if len(cards) != 1 {
+		t.Fatalf("expected 1 card, got %d", len(cards))
+	}
+	c := cards[0]
+	if c.IntervalSeconds != 10 {
+		t.Fatalf("interval_seconds = %d, want 10", c.IntervalSeconds)
+	}
+	if c.CurrentAt != samples[2].at.Unix() {
+		t.Fatalf("current_at = %d, want actual SampledAt %d (not LastReport %d)", c.CurrentAt, samples[2].at.Unix(), now.Unix())
+	}
+	if c.SampleMinutes != 3 || c.SuccessMinutes != 2 {
+		t.Fatalf("sample/success = %d/%d, want 3/2", c.SampleMinutes, c.SuccessMinutes)
+	}
+	if c.History60[57] == nil || *c.History60[57] != 150 || c.History60[58] == nil || *c.History60[58] != -1 || c.History60[59] == nil || *c.History60[59] != 130 {
+		t.Fatalf("sub-minute slots misaligned: [57]=%v [58]=%v [59]=%v", c.History60[57], c.History60[58], c.History60[59])
+	}
+	if c.HistoryStart != (now.Unix()/10-59)*10 {
+		t.Fatalf("history_start = %d, want %d", c.HistoryStart, (now.Unix()/10-59)*10)
 	}
 }
