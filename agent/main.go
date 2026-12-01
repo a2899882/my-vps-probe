@@ -787,7 +787,7 @@ func resolveTCPTargetIP(host, ipVersion string, timeout time.Duration) (string, 
 		return network, net.JoinHostPort(ip.String(), port), true
 	}
 
-	cacheKey := ver + " " + h
+	cacheKey := ver + "\x00" + h
 	now := time.Now()
 	pingDNSCache.Lock()
 	if cached, ok := pingDNSCache.entries[cacheKey]; ok && now.Before(cached.expiresAt) {
@@ -821,7 +821,7 @@ func invalidatePingDNSCache(host, ipVersion string) {
 	}
 	ver := common.NormalizeIPVersion(ipVersion)
 	pingDNSCache.Lock()
-	delete(pingDNSCache.entries, ver+" "+h)
+	delete(pingDNSCache.entries, ver+"\x00"+h)
 	pingDNSCache.Unlock()
 }
 
