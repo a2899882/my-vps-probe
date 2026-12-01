@@ -656,9 +656,7 @@ func main() {
 			cardNodeIDs = append(cardNodeIDs, node.ID)
 		}
 		pingInterval := common.NormalizePingInterval(pingCfg.IntervalSeconds)
-		if pingInterval >= 60 {
-			primeCardPingHistory(cardNodeIDs, now)
-		}
+		primeCardPingHistory(cardNodeIDs, now)
 		nodes := make([]FrontendNode, 0, len(nodeConfigs))
 		for _, n := range nodeConfigs {
 			st := statuses[n.ID]

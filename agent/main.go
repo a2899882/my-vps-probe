@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -449,11 +450,10 @@ func (s *pingSampler) resultsFor(tasks []common.PingTask, now time.Time) []commo
 	return s.resultsForConfig(tasks, common.PingConfig{IntervalSeconds: 60}, now)
 }
 
+// Keep single-attempt TCP connect timeout below Linux's 1000ms initial SYN RTO
+// so a dropped SYN fails cleanly and retries rather than succeeding at 1000+ ms.
 func pingDialTimeout(interval int) time.Duration {
-	if interval <= 10 {
-		return 1200 * time.Millisecond
-	}
-	return 1500 * time.Millisecond
+	return 900 * time.Millisecond
 }
 
 func (s *pingSampler) resultsForConfig(tasks []common.PingTask, cfg common.PingConfig, now time.Time) []common.PingResult {
@@ -757,32 +757,100 @@ func normalizeTCPTarget(raw string) string {
 	return net.JoinHostPort(trimmed, "80")
 }
 
+type dnsCacheEntry struct {
+	ip        string
+	expiresAt time.Time
+}
+
+var pingDNSCache = struct {
+	sync.Mutex
+	entries map[string]dnsCacheEntry
+}{entries: make(map[string]dnsCacheEntry)}
+
+func resolveTCPTargetIP(host, ipVersion string, timeout time.Duration) (string, string, bool) {
+	addr := normalizeTCPTarget(host)
+	if addr == "" {
+		return "", "", false
+	}
+	h, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", "", false
+	}
+	ver := common.NormalizeIPVersion(ipVersion)
+	network := "tcp4"
+	ipNet := "ip4"
+	if ver == "v6" {
+		network = "tcp6"
+		ipNet = "ip6"
+	}
+	if ip := net.ParseIP(strings.Trim(h, "[]")); ip != nil {
+		return network, net.JoinHostPort(ip.String(), port), true
+	}
+
+	cacheKey := ver + " " + h
+	now := time.Now()
+	pingDNSCache.Lock()
+	if cached, ok := pingDNSCache.entries[cacheKey]; ok && now.Before(cached.expiresAt) {
+		pingDNSCache.Unlock()
+		return network, net.JoinHostPort(cached.ip, port), true
+	}
+	pingDNSCache.Unlock()
+
+	lookupTimeout := timeout
+	if lookupTimeout <= 0 || lookupTimeout > 2*time.Second {
+		lookupTimeout = 2 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lookupTimeout)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIP(ctx, ipNet, h)
+	if err != nil || len(ips) == 0 {
+		return "", "", false
+	}
+	resolved := ips[0].String()
+	pingDNSCache.Lock()
+	pingDNSCache.entries[cacheKey] = dnsCacheEntry{ip: resolved, expiresAt: time.Now().Add(60 * time.Second)}
+	pingDNSCache.Unlock()
+	return network, net.JoinHostPort(resolved, port), true
+}
+
+func invalidatePingDNSCache(host, ipVersion string) {
+	addr := normalizeTCPTarget(host)
+	h, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return
+	}
+	ver := common.NormalizeIPVersion(ipVersion)
+	pingDNSCache.Lock()
+	delete(pingDNSCache.entries, ver+" "+h)
+	pingDNSCache.Unlock()
+}
+
 func tcpPing(host, ipVersion string) (float64, bool) {
-	return tcpPingWithTimeout(host, ipVersion, 1500*time.Millisecond)
+	return tcpPingWithTimeout(host, ipVersion, 900*time.Millisecond)
 }
 
 func tcpPingWithTimeout(host, ipVersion string, timeout time.Duration) (float64, bool) {
-	addr := normalizeTCPTarget(host)
-	if addr == "" {
-		return 0, false
-	}
 	if timeout <= 0 {
-		timeout = 1500 * time.Millisecond
+		timeout = 900 * time.Millisecond
 	}
-	network := "tcp4"
-	if common.NormalizeIPVersion(ipVersion) == "v6" {
-		network = "tcp6"
+	network, dialAddr, ok := resolveTCPTargetIP(host, ipVersion, 2*time.Second)
+	if !ok {
+		return 0, false
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		start := time.Now()
-		conn, err := net.DialTimeout(network, addr, timeout)
+		conn, err := net.DialTimeout(network, dialAddr, timeout)
 		if err == nil {
 			conn.Close()
 			ms := math.Round(float64(time.Since(start).Microseconds())/100.0) / 10.0
 			return ms, true
 		}
 		if attempt == 0 {
-			time.Sleep(120 * time.Millisecond)
+			invalidatePingDNSCache(host, ipVersion)
+			if nextNet, nextAddr, nextOK := resolveTCPTargetIP(host, ipVersion, 2*time.Second); nextOK {
+				network, dialAddr = nextNet, nextAddr
+			}
+			time.Sleep(80 * time.Millisecond)
 		}
 	}
 	return 0, false

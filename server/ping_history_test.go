@@ -195,13 +195,17 @@ func TestSubMinuteCardPingStatusesAndSampledAt(t *testing.T) {
 	if c.CurrentAt != samples[2].at.Unix() {
 		t.Fatalf("current_at = %d, want actual SampledAt %d (not LastReport %d)", c.CurrentAt, samples[2].at.Unix(), now.Unix())
 	}
-	if c.SampleMinutes != 3 || c.SuccessMinutes != 2 {
-		t.Fatalf("sample/success = %d/%d, want 3/2", c.SampleMinutes, c.SuccessMinutes)
+	// Card always uses 60-minute window: all 3 probes in 21:56 fold into slot 59 (avg 140ms, loss 33.33%)
+	if c.SampleMinutes != 1 || c.SuccessMinutes != 1 {
+		t.Fatalf("sample/success = %d/%d, want 1/1", c.SampleMinutes, c.SuccessMinutes)
 	}
-	if c.History60[57] == nil || *c.History60[57] != 150 || c.History60[58] == nil || *c.History60[58] != -1 || c.History60[59] == nil || *c.History60[59] != 130 {
-		t.Fatalf("sub-minute slots misaligned: [57]=%v [58]=%v [59]=%v", c.History60[57], c.History60[58], c.History60[59])
+	if c.History60[59] == nil || *c.History60[59] != 140 {
+		t.Fatalf("minute slot 59 = %v, want 140", c.History60[59])
 	}
-	if c.HistoryStart != (now.Unix()/10-59)*10 {
-		t.Fatalf("history_start = %d, want %d", c.HistoryStart, (now.Unix()/10-59)*10)
+	if c.LossRate1H < 33.3 || c.LossRate1H > 33.4 {
+		t.Fatalf("loss_rate_1h = %v, want ~33.33", c.LossRate1H)
+	}
+	if c.HistoryStart != (now.Unix()/60-59)*60 {
+		t.Fatalf("history_start = %d, want %d", c.HistoryStart, (now.Unix()/60-59)*60)
 	}
 }

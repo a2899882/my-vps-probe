@@ -410,11 +410,11 @@
               <span class="v-badge" :class="ipVer(p)">{{ ipVer(p).toUpperCase() }}</span>
               <span style="overflow:hidden;text-overflow:ellipsis">{{ p.target_name }}</span>
             </span>
-            <div class="bars" :style="barStyle(p)" role="img" tabindex="0" :aria-label="p.target_name+'：最近 '+pingStep(p)+' 分钟，共 60 格，每格为 '+(pingStep(p)===60?'1 分钟':pingStep(p)+' 秒')+'探测结果，左右方向键查看'" @pointermove="inspectBar($event,p)" @focus="inspectBar($event,p,59)" @keydown.left.prevent="stepBar($event,p,-1)" @keydown.right.prevent="stepBar($event,p,1)"></div>
+            <div class="bars" :style="barStyle(p)" role="img" tabindex="0" :aria-label="p.target_name+'：最近 60 分钟，共 60 格，每格为 1 分钟聚合探测结果（每 '+pingStep(p)+' 秒探测一次），左右方向键查看'" @pointermove="inspectBar($event,p)" @focus="inspectBar($event,p,59)" @keydown.left.prevent="stepBar($event,p,-1)" @keydown.right.prevent="stepBar($event,p,1)"></div>
             <span class="ping-val mono" :class="pingTone(p)" :title="pingSummary(p)">{{ pingValue(p) }}</span>
           </div>
           <div class="loss">
-            <span v-for="p in visiblePings(nd)" :key="'loss-'+p.target_name" :class="lossTone(p)" :title="p.target_name+' · 近 '+pingStep(p)+' 分钟丢包率 '+lossText(p)">{{ shortName(p.target_name) }} {{ lossText(p) }}</span>
+            <span v-for="p in visiblePings(nd)" :key="'loss-'+p.target_name" :class="lossTone(p)" :title="p.target_name+' · 近 60 分钟平均丢包率 '+lossText(p)">{{ shortName(p.target_name) }} {{ lossText(p) }}</span>
           </div>
         </template>
         <div v-else class="ping-row" style="height:44px">
@@ -707,11 +707,11 @@ createApp({setup(){
   const visiblePings=n=>{const list=filteredCardPings(n);return foldState.value[n.id]?list:list.slice(0,3)};
   const toggleFold=n=>foldState.value={...foldState.value,[n.id]:!foldState.value[n.id]};
   const pingIntervalSeconds=computed(()=>{const s=Number(pingConfig.value?.interval_seconds||60);return[5,10,30,60].includes(s)?s:60});
-  const pingIntervalLabel=computed(()=>pingIntervalSeconds.value+'s / 近'+pingIntervalSeconds.value+'分');
+  const pingIntervalLabel=computed(()=>pingIntervalSeconds.value+'s / 近60分');
   const pingStep=p=>{const s=Number(p?.interval_seconds||pingIntervalSeconds.value||60);return[5,10,30,60].includes(s)?s:60};
   const cardInterval=n=>pingStep(cardPings(n)[0]);
-  const cardPingBadge=n=>{const s=cardInterval(n);return'TCP · '+s+'s / 近'+s+'分'};
-  const cardPingTooltip=n=>{const s=cardInterval(n);return'TCP 探测间隔：每 '+s+' 秒 · 共 60 格，每格 '+(s===60?'1 分钟':s+' 秒')+'，窗口近 '+s+' 分钟'};
+  const cardPingBadge=n=>{const s=cardInterval(n);return'TCP · '+s+'s / 近60分'};
+  const cardPingTooltip=n=>{const s=cardInterval(n);return'TCP 探测间隔：每 '+s+' 秒 · 共 60 格，每格 1 分钟'+(s<60?'（分钟内自动聚合均值与丢包率）':'')+'，窗口近 60 分钟'};
 
   // Return route helpers
   const allNodeRoutes=n=>(st(n).return_routes||[]).filter(r=>r&&r.carrier);
@@ -734,9 +734,9 @@ createApp({setup(){
   const barClass=(v,p,i)=>{if(v==null)return'missing';const loss=Number(p?.history_loss_60?.[i]||0);return v<0||loss>=100?'r':Number(v)>=150?'y':'g'};
   const minuteFormatter=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit'});
   const secondFormatter=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
-  const barTitle=(v,p,i)=>{const step=pingStep(p),ts=Number(p?.history_start||0)+i*step,t=ts?(step<60?secondFormatter:minuteFormatter).format(new Date(ts*1000)):'';if(v==null)return t+' · '+(step===60?'此分钟':'该 '+step+' 秒窗口')+'未收到探测上报（离线、重启或尚未采集）';const loss=Number(p?.history_loss_60?.[i]??(v<0?100:0));if(v<0||loss>=100)return t+' · 断流 / 探测失败';const lossPart=loss>0?' · 丢包 '+loss.toFixed(1)+'%':'';return step===60?(t+' · 一分钟探测 '+Number(v).toFixed(1)+' ms'+lossPart):(t+' · '+step+'s 探测 '+Number(v).toFixed(1)+' ms'+lossPart)};
+  const barTitle=(v,p,i)=>{const step=pingStep(p),ts=Number(p?.history_start||0)+i*60,t=ts?minuteFormatter.format(new Date(ts*1000)):'';if(v==null)return t+' · 此分钟未收到探测上报（离线、重启或尚未采集）';const loss=Number(p?.history_loss_60?.[i]??(v<0?100:0));if(v<0||loss>=100)return t+' · 断流 / 探测失败';const lossPart=loss>0?' · 丢包 '+loss.toFixed(1)+'%':'';return step===60?(t+' · 一分钟探测 '+Number(v).toFixed(1)+' ms'+lossPart):(t+' · 分钟均值（每 '+step+'s）'+Number(v).toFixed(1)+' ms'+lossPart)};
   const pingAvg=p=>Number(p.avg_delay_1h||0),successMinutes=p=>{if(Number.isFinite(Number(p.success_minutes)))return Number(p.success_minutes);return normalizedBars(p).filter(v=>v!=null&&Number(v)>=0).length},pingValue=p=>successMinutes(p)>0?pingAvg(p).toFixed(0)+' ms':Number(p.sample_minutes||0)>0?'断流':'--',pingTone=p=>successMinutes(p)===0&&Number(p.sample_minutes||0)>0?'r':pingAvg(p)>=150?'y':'';
-  const pingSummary=p=>{const step=pingStep(p),unit=step===60?'分钟':'次',head='右侧为近 '+step+' 分钟'+(step<60?'（每 '+step+' 秒）':'')+'成功探测均值 '+(successMinutes(p)>0?pingAvg(p).toFixed(1)+' ms':'无')+' · 成功 '+successMinutes(p)+' '+unit+' / 已采集 '+Number(p.sample_minutes||0)+' '+unit;return head+(p.has_current?' · 最近探测 '+(p.current_at?secondFormatter.format(new Date(p.current_at*1000)):'')+' '+(p.current_delay<0?'断流':Number(p.current_delay).toFixed(1)+' ms'):'')};
+  const pingSummary=p=>{const step=pingStep(p),head='右侧为近 60 分钟'+(step<60?'（每 '+step+' 秒探测）':'')+'成功探测均值 '+(successMinutes(p)>0?pingAvg(p).toFixed(1)+' ms':'无')+' · 成功 '+successMinutes(p)+' 分钟 / 已采集 '+Number(p.sample_minutes||0)+' 分钟';return head+(p.has_current?' · 最近探测 '+(p.current_at?secondFormatter.format(new Date(p.current_at*1000)):'')+' '+(p.current_delay<0?'断流':Number(p.current_delay).toFixed(1)+' ms'):'')};
   const lossRate=p=>Number(p.loss_rate_1h??0),lossText=p=>p.sample_minutes?lossRate(p).toFixed(1)+'%':'--',lossTone=p=>lossRate(p)>=10?'b':lossRate(p)>0?'w':'',shortName=n=>String(n||'').trim();
 
   const emptyPing=Object.freeze({history_60:[]}),barStyles=new WeakMap(),barArrays=new WeakMap();

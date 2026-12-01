@@ -386,11 +386,6 @@ func cardPingStatuses(id string, tasks []common.PingTask, st common.ServerStatus
 
 func cardPingStatusesWithInterval(id string, tasks []common.PingTask, st common.ServerStatus, reportSeconds int, intervalSeconds int, now time.Time) []common.CardPingStatus {
 	interval := common.NormalizePingInterval(intervalSeconds)
-	if interval < 60 {
-		startSlot := now.Unix()/int64(interval) - 59
-		live := livePingSamplesForNode(id, startSlot*int64(interval))
-		return buildSubMinuteCardPingStatuses(tasks, live, st, reportSeconds, interval, now)
-	}
 	minute := now.Unix() / 60
 	var entry cachedPingHistory
 	for {
@@ -411,7 +406,7 @@ func cardPingStatusesWithInterval(id string, tasks []common.PingTask, st common.
 	}
 	pingBuffer.RUnlock()
 	pingHistoryCache.Unlock()
-	return buildCardPingStatuses(id, tasks, entry.ByServer[id], buffer, st, reportSeconds, now)
+	return buildCardPingStatusesWithInterval(id, tasks, entry.ByServer[id], buffer, st, reportSeconds, interval, now)
 }
 
 func currentPingLookup(st common.ServerStatus, reportSeconds int, now time.Time) (map[string]float64, map[string]int64) {
@@ -493,6 +488,11 @@ func buildSubMinuteCardPingStatuses(tasks []common.PingTask, live map[string][]p
 }
 
 func buildCardPingStatuses(id string, tasks []common.PingTask, points []pingHistoryPoint, pending map[pingMinuteKey]pingMinute, st common.ServerStatus, reportSeconds int, now time.Time) []common.CardPingStatus {
+	return buildCardPingStatusesWithInterval(id, tasks, points, pending, st, reportSeconds, 60, now)
+}
+
+func buildCardPingStatusesWithInterval(id string, tasks []common.PingTask, points []pingHistoryPoint, pending map[pingMinuteKey]pingMinute, st common.ServerStatus, reportSeconds int, intervalSeconds int, now time.Time) []common.CardPingStatus {
+	interval := common.NormalizePingInterval(intervalSeconds)
 	buckets := make(map[pingMinuteKey]pingHistoryPoint, len(points)+len(pending))
 	for _, p := range points {
 		buckets[pingMinuteKey{id, p.Target, p.Minute}] = p
@@ -511,7 +511,7 @@ func buildCardPingStatuses(id string, tasks []common.PingTask, points []pingHist
 		p := common.CardPingStatus{
 			TargetName:      task.Name,
 			IPVersion:       common.NormalizeIPVersion(task.IPVersion),
-			IntervalSeconds: 60,
+			IntervalSeconds: interval,
 			History60:       make([]*float64, 60),
 			HistoryLoss60:   make([]*float64, 60),
 			HistoryStart:    start * 60,

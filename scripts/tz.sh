@@ -220,9 +220,6 @@ update_master() {
     fi
   fi
 
-  echo -e "${YELLOW}🛡️ 正在自动创建更新前安全备份...${RESET}"
-  create_master_backup "$REPO_DIR" "pre-update" >/dev/null 2>&1 || true
-
   if [[ "${use_local:-Y}" =~ ^[Yy]?$ ]] && [ -n "$local_zip" ]; then
     local unpack_dir
     unpack_dir="$(mktemp -d)"

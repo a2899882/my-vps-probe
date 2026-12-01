@@ -426,13 +426,13 @@ test('sub-minute Ping intervals (5/10/30/60s) align card labels, bar tooltips, s
       ]
     }
   };
-  assert.equal(api.cardPingBadge(node), 'TCP · 10s / 近10分');
+  assert.equal(api.cardPingBadge(node), 'TCP · 10s / 近60分');
   assert.match(api.cardPingTooltip(node), /每 10 秒/);
-  assert.match(api.cardPingTooltip(node), /窗口近 10 分钟/);
+  assert.match(api.cardPingTooltip(node), /窗口近 60 分钟/);
   const p = node.status.card_ping_statuses[0];
-  assert.match(api.barTitle(145, p, 59), /10s 探测 145\.0 ms/);
-  assert.match(api.barTitle(null, p, 0), /该 10 秒窗口/);
-  assert.match(api.pingSummary(p), /近 10 分钟（每 10 秒）/);
+  assert.match(api.barTitle(145, p, 59), /分钟均值（每 10s）145\.0 ms/);
+  assert.match(api.barTitle(null, p, 0), /此分钟未收到探测上报/);
+  assert.match(api.pingSummary(p), /近 60 分钟（每 10 秒探测）/);
   assert.match(api.pingSummary(p), /最近探测/);
 
   api.detailNode.value = node;

@@ -176,10 +176,10 @@ func TestNextPingWaitAlignsClockAndQuickRetries(t *testing.T) {
 	if got := nextPingWait(60, true, time.Unix(1000, 0), time.Unix(1005, 0)); got != 10*time.Second {
 		t.Fatalf("60s failed quick-retry wait = %v, want 10s", got)
 	}
-	if pingDialTimeout(5) != 1200*time.Millisecond || pingDialTimeout(10) != 1200*time.Millisecond {
-		t.Fatal("high-frequency dial timeout should be 1200ms")
+	if pingDialTimeout(5) != 900*time.Millisecond || pingDialTimeout(10) != 900*time.Millisecond || pingDialTimeout(60) != 900*time.Millisecond {
+		t.Fatal("dial timeout should be 900ms (<1000ms Linux SYN RTO)")
 	}
-	if pingDialTimeout(60) != 1500*time.Millisecond {
-		t.Fatal("default dial timeout should be 1500ms")
+	if netw, addr, ok := resolveTCPTargetIP("127.0.0.1:443", "v4", time.Second); !ok || netw != "tcp4" || addr != "127.0.0.1:443" {
+		t.Fatalf("resolve IPv4 literal failed: %v %s %v", netw, addr, ok)
 	}
 }
