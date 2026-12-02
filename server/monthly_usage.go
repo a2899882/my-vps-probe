@@ -264,6 +264,7 @@ func buildFrontendNode(n common.NodeConfig, st common.ServerStatus) FrontendNode
 	_, limitGB, resetDay := parseNodeQuota(n.ExpireDate)
 	usage := monthlyUsageSnapshot(n, time.Now())
 	st.NetCounters = nil // Per-interface accounting state is not needed by the public cards.
+	st.PingStatuses = nil // Public UI uses CardPingStatuses exclusively.
 	st.BootID = ""
 	return FrontendNode{
 		ID:                n.ID,

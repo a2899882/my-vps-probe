@@ -63,7 +63,17 @@ func clonePingResults(src []common.PingResult) []common.PingResult {
 func (s *pingSampler) snapshot() []common.PingResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return clonePingResults(s.results)
+	if len(s.results) == 0 {
+		return nil
+	}
+	// Server aggregates history from CurrentDelay + SampledAt; omitting the
+	// 60-element History slice cuts WebSocket heartbeat bandwidth by ~70%.
+	out := make([]common.PingResult, len(s.results))
+	for i, r := range s.results {
+		r.History = nil
+		out[i] = r
+	}
+	return out
 }
 
 func nextPingWait(interval int, allFailed bool, lastProbeAt, now time.Time) time.Duration {

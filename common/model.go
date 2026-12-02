@@ -123,7 +123,7 @@ type ServerStatus struct {
 	TCPConnections   uint64              `json:"tcp_connections"`
 	UDPConnections   uint64              `json:"udp_connections"`
 	CountryCode      string              `json:"country_code"`
-	PingStatuses     []PingResult        `json:"ping_statuses"`
+	PingStatuses     []PingResult        `json:"ping_statuses,omitempty"`
 	CardPingStatuses []CardPingStatus    `json:"card_ping_statuses"`
 	ReturnRoutes     []ReturnRouteResult `json:"return_routes,omitempty"`
 }
@@ -141,7 +141,7 @@ type PingResult struct {
 	AvgDelay     float64   `json:"avg_delay"`
 	LossRate     float64   `json:"loss_rate"`
 	SampledAt    int64     `json:"sampled_at,omitempty"`
-	History      []float64 `json:"history"`
+	History      []float64 `json:"history,omitempty"`
 }
 
 // NormalizeIPVersion returns "v6" for IPv6 variants and "v4" otherwise.
