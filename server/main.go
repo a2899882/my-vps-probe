@@ -137,6 +137,12 @@ ON ping_history(server_id, timestamp);`)
 ON resource_history(server_id, timestamp);`)
 	mustExecDB(`CREATE INDEX IF NOT EXISTS idx_return_route_history_server_time
 ON return_route_history(server_id, timestamp);`)
+	mustExecDB(`CREATE INDEX IF NOT EXISTS idx_ping_history_time
+ON ping_history(timestamp);`)
+	mustExecDB(`CREATE INDEX IF NOT EXISTS idx_resource_history_time
+ON resource_history(timestamp);`)
+	mustExecDB(`CREATE INDEX IF NOT EXISTS idx_return_route_history_time
+ON return_route_history(timestamp);`)
 
 	mustExecDB(`CREATE TABLE IF NOT EXISTS notification_events (
 event_key TEXT PRIMARY KEY,
@@ -198,6 +204,8 @@ func cleanupHistory() {
 	_, _ = db.Exec("DELETE FROM return_route_history WHERE timestamp <= datetime('now', ?)", routeCutoff)
 	_, _ = db.Exec("DELETE FROM notification_events WHERE event_key LIKE 'expiry:%' AND sent_at <= datetime('now', '-7 days')")
 	_, _ = db.Exec("DELETE FROM notification_log WHERE created_at < datetime('now', '-7 days') OR id NOT IN (SELECT id FROM notification_log ORDER BY id DESC LIMIT 1000)")
+	_, _ = db.Exec("PRAGMA wal_checkpoint(PASSIVE)")
+	_, _ = db.Exec("PRAGMA optimize")
 }
 
 func loadConfig() {

@@ -445,3 +445,21 @@ test('sub-minute Ping intervals (5/10/30/60s) align card labels, bar tooltips, s
   assert.match(option.xAxis.data[0], /\d{2}:\d{2}:\d{2}$/);
   assert.match(api.trendNote.value, /每 10 秒实时探测/);
 });
+test('mobile layout uses group dropdown menu and prevents horizontal overflow', () => {
+  const html = fs.readFileSync(path.join(root, 'server/index.html'), 'utf8');
+  assert.match(html, /html\{[^}]*overflow-x:clip/);
+  assert.match(html, /body\{[^}]*overflow-x:clip/);
+  assert.match(html, /\.group-select-mobile\{display:none\}/);
+  assert.match(html, /@media\(max-width:720px\)\{[\s\S]*\.group-select-mobile\{display:block;grid-column:1\/-1\}/);
+  assert.match(html, /@media\(max-width:720px\)\{[\s\S]*\.groups\{display:none\}/);
+  assert.match(html, /<select class="select group-select-mobile" :value="activeGroup" @change="selectGroup\(\$event\.target\.value\)"/);
+  assert.match(html, /cdn\.jsdelivr\.net\/npm\/vue@3\.5\.13\/dist\/vue\.global\.prod\.js/);
+  assert.match(html, /unpkg\.com\/echarts@5\.6\.0\/dist\/echarts\.min\.js/);
+  assert.match(html, /visibilitychange/);
+
+  const adminHtml = fs.readFileSync(path.join(root, 'server/admin.html'), 'utf8');
+  assert.match(adminHtml, /overflow-x:clip/);
+  assert.match(adminHtml, /safe-area-inset-bottom/);
+  assert.match(adminHtml, /cdn\.jsdelivr\.net\/npm\/vue@3\.5\.13\/dist\/vue\.global\.prod\.js/);
+  assert.match(adminHtml, /unpkg\.com\/sortablejs@1\.15\.6\/Sortable\.min\.js/);
+});

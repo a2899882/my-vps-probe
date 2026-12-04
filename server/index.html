@@ -7,6 +7,7 @@
   <title>探针看板</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>◈</text></svg>">
   <script src="https://unpkg.com/vue@3.5.13/dist/vue.global.prod.js"></script>
+  <script>window.Vue||document.write('<script src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"><\/script>');</script>
   <style>
     :root{
       --bg:#060e1a;--panel:rgba(12,24,42,.92);--panel-solid:#0d1a2e;--surface:#122238;--surface-2:#182d49;
@@ -23,13 +24,13 @@
       --card-grad:linear-gradient(180deg,rgba(255,255,255,.85),rgba(248,250,252,.45))
     }
     *{box-sizing:border-box}[v-cloak]{display:none!important}
-    html{min-height:100%;background:var(--bg);scrollbar-color:var(--line-strong) transparent;-webkit-tap-highlight-color:transparent}
-    body{margin:0;min-height:100vh;color:var(--text);font:14px/1.55 Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:radial-gradient(circle at 12% -6%,color-mix(in srgb,var(--primary) 15%,transparent),transparent 32%),radial-gradient(circle at 92% 6%,color-mix(in srgb,var(--cyan) 9%,transparent),transparent 28%),var(--bg);-webkit-font-smoothing:antialiased}
+    html{min-height:100%;max-width:100%;overflow-x:clip;background:var(--bg);scrollbar-color:var(--line-strong) transparent;-webkit-tap-highlight-color:transparent}
+    body{margin:0;min-height:100vh;max-width:100%;overflow-x:clip;color:var(--text);font:14px/1.55 Inter,ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:radial-gradient(circle at 12% -6%,color-mix(in srgb,var(--primary) 15%,transparent),transparent 32%),radial-gradient(circle at 92% 6%,color-mix(in srgb,var(--cyan) 9%,transparent),transparent 28%),var(--bg);-webkit-font-smoothing:antialiased}
     body:before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:32px 32px;mask-image:linear-gradient(to bottom,#000,transparent 84%)}
     button,input,select{font:inherit;touch-action:manipulation}button,a{outline:none}
     button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{box-shadow:0 0 0 3px color-mix(in srgb,var(--primary) 24%,transparent)!important;border-color:var(--primary)!important}
     .mono{font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace;font-variant-numeric:tabular-nums}
-    .shell{width:min(1800px,100%);margin:auto;padding:16px 18px 44px}
+    .shell{width:min(1800px,100%);max-width:100%;margin:auto;padding:16px 18px calc(44px + env(safe-area-inset-bottom,0px));overflow-x:clip}
     .panel{background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow)}
 
     /* Topbar */
@@ -55,9 +56,11 @@
     .stat-note{font-size:11px;font-weight:500;color:var(--muted);margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
     /* Controls */
-    .controls{border-radius:18px;padding:12px;margin-bottom:12px}
-    .controls-main{display:grid;grid-template-columns:minmax(220px,1fr) 150px 155px auto;gap:8px;align-items:center}
-    .search-wrap{position:relative}.search-wrap svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+    .controls{border-radius:18px;padding:12px;margin-bottom:12px;min-width:0;overflow:hidden}
+    .controls-main{display:grid;grid-template-columns:minmax(220px,1fr) 150px 155px auto;gap:8px;align-items:center;min-width:0}
+    .controls-main>*{min-width:0}
+    .group-select-mobile{display:none}
+    .search-wrap{position:relative;min-width:0}.search-wrap svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
     .input,.select{width:100%;height:39px;border:1px solid var(--line);border-radius:11px;background:var(--surface);color:var(--text);padding:0 12px;outline:none}
     .search-wrap .input{padding-left:38px}.input::placeholder{color:var(--muted)}
     .view-seg{display:flex;padding:3px;border:1px solid var(--line);border-radius:12px;background:var(--surface);gap:2px}
@@ -217,18 +220,25 @@
     @media(max-width:1380px){.grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
     @media(max-width:980px){.stats{grid-template-columns:repeat(3,1fr)}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.controls-main{grid-template-columns:1fr 140px 150px}.view-seg{grid-column:1/-1;width:max-content}.detail-stats{grid-template-columns:repeat(3,1fr)}.route-cards{grid-template-columns:1fr}}
     @media(max-width:720px){
-      .shell{padding:10px 10px 30px}
+      .shell{padding:10px 10px calc(30px + env(safe-area-inset-bottom,0px))}
       .topbar{top:6px;border-radius:14px;padding:8px 10px 8px 12px;backdrop-filter:none;background:var(--panel-solid)}
       .brand-mark{width:32px;height:32px}.brand h1{font-size:14.5px}.brand-sub{font-size:10.5px}
-      .stats{grid-template-columns:repeat(2,1fr);gap:8px}.stat{padding:11px}.stat:first-child{grid-column:span 2}.stat-value{font-size:16px}
-      .controls{padding:10px}.controls-main{grid-template-columns:1fr 1fr;gap:7px}.search-wrap{grid-column:1/-1}.view-seg{grid-column:1/-1;width:100%;justify-content:stretch}.seg-btn{flex:1;justify-content:center}
-      .groups-row{flex-direction:column;align-items:stretch;gap:7px}
-      .groups{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding-bottom:2px}.groups::-webkit-scrollbar{display:none}
-      .chip{height:32px;padding:0 13px}
-      .grid{grid-template-columns:1fr;gap:10px}
+      .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.stat{padding:11px}.stat:first-child{grid-column:span 2}.stat-value{font-size:16px}
+      .controls{padding:10px}.controls-main{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}.search-wrap{grid-column:1/-1}.group-select-mobile{display:block;grid-column:1/-1}.view-seg{grid-column:1/-1;width:100%;justify-content:stretch}.seg-btn{flex:1;justify-content:center}
+      .input,.select{font-size:16px;height:40px}
+      .groups-row{flex-direction:column;align-items:stretch;gap:7px;margin-top:8px}.groups-row:not(.has-pills){display:none}
+      .groups{display:none}
+      .quick-pills{width:100%}
+      .grid{grid-template-columns:minmax(0,1fr);gap:10px}
+      .node-card{min-width:0;max-width:100%}
       .pagination{align-items:center}.page-size-label{display:none}
-      .modal-mask{padding:0}.modal{height:100%;max-height:none;border-radius:0}.modal-body{padding:12px}
-      .detail-stats{grid-template-columns:repeat(2,1fr)}.resource-grid{grid-template-columns:1fr}.chart{height:190px}.ping-chart{height:320px}.ping-summaries{grid-template-columns:repeat(2,minmax(0,1fr))}
+      .modal-mask{padding:0}.modal{height:100%;max-height:none;border-radius:0}.modal-body{padding:12px 12px calc(16px + env(safe-area-inset-bottom,0px))}
+      .detail-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.resource-grid{grid-template-columns:1fr}.chart{height:190px}.ping-chart{height:300px}.ping-summaries{grid-template-columns:repeat(2,minmax(0,1fr))}
+    }
+    @media(max-width:420px){
+      .ping-row{grid-template-columns:74px minmax(0,1fr) 48px;gap:6px}
+      .net-val{font-size:12px}
+      .specs{padding:7px 8px;gap:6px}
     }
     @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
   </style>
@@ -284,6 +294,9 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <input class="input" v-model.trim="keyword" placeholder="搜索名称、分组、ID、地区或回程线路 (如 CN2 GIA)" aria-label="搜索节点">
       </div>
+      <select class="select group-select-mobile" :value="activeGroup" @change="selectGroup($event.target.value)" aria-label="按分组查看">
+        <option v-for="g in groupTabs" :key="g.key" :value="g.key">分组：{{ g.name }} ({{ g.count }})</option>
+      </select>
       <select class="select" v-model="statusFilter" aria-label="按状态筛选">
         <option value="all">全部状态</option>
         <option value="online">仅在线</option>
@@ -305,7 +318,7 @@
         <button class="seg-btn" :class="{active:viewMode==='table'}" @click="setView('table')"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>精简</button>
       </div>
     </div>
-    <div class="groups-row">
+    <div class="groups-row" :class="{'has-pills':expiringCnt || tcpBlockedCnt}">
       <div class="groups">
         <button v-for="g in groupTabs" :key="g.key" class="chip" :class="{active:activeGroup===g.key}" @click="selectGroup(g.key)">{{ g.name }} · {{ g.count }}</button>
       </div>
@@ -616,7 +629,7 @@ createApp({setup(){
   const hourChoices=[{h:.25,label:'实时'},{h:1,label:'1小时'},{h:4,label:'4小时'},{h:24,label:'1天'},{h:72,label:'3天'},{h:168,label:'7天'}];
   const resourceCards=[{id:'chart-cpu',title:'CPU 使用率',note:'百分比'},{id:'chart-mem',title:'内存使用率',note:'百分比'},{id:'chart-disk',title:'硬盘使用率',note:'百分比'},{id:'chart-net',title:'网络速率',note:'上行 / 下行'},{id:'chart-load',title:'系统负载',note:'Load 1'},{id:'chart-connections',title:'连接数',note:'TCP / UDP'}];
   let pollTimer=null,clockTimer=null,detailTimer=null,fetching=false,pingChart=null,echartsPromise=null;const resourceCharts={};
-  const ensureECharts=()=>{if(window.echarts)return Promise.resolve(window.echarts);if(echartsPromise)return echartsPromise;echartsPromise=new Promise((resolve,reject)=>{const script=document.createElement('script');script.async=true;script.src='https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js';script.onload=()=>resolve(window.echarts);script.onerror=()=>{echartsPromise=null;script.remove();reject(new Error('图表组件加载失败，请重试'))};document.head.appendChild(script)});return echartsPromise};
+  const ensureECharts=()=>{if(window.echarts)return Promise.resolve(window.echarts);if(echartsPromise)return echartsPromise;const urls=['https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js','https://unpkg.com/echarts@5.6.0/dist/echarts.min.js'];echartsPromise=new Promise((resolve,reject)=>{const tryLoad=idx=>{const script=document.createElement('script');script.async=true;script.src=urls[idx];script.onload=()=>resolve(window.echarts);script.onerror=()=>{script.remove();if(idx+1<urls.length)tryLoad(idx+1);else{echartsPromise=null;reject(new Error('图表组件加载失败，请重试'))}};document.head.appendChild(script)};tryLoad(0)});return echartsPromise};
   const applyTheme=()=>{document.documentElement.dataset.theme=theme.value;localStorage.setItem('probe_theme',theme.value)};
   const toggleTheme=()=>theme.value=theme.value==='dark'?'light':'dark';
   const setView=v=>{viewMode.value=v;localStorage.setItem('probe_view',v)};
@@ -808,7 +821,7 @@ createApp({setup(){
       refreshSeconds.value=Math.max(2,Math.min(60,Number(d.refresh_seconds||3)));
       lastUpdated.value=Number(d.updated_at||Math.floor(Date.now()/1000));loadError.value='';
     }catch(e){loadError.value='数据刷新失败，正在重试'}
-    finally{loading.value=false;fetching=false;clearTimeout(pollTimer);pollTimer=setTimeout(fetchData,pollDelay(refreshSeconds.value,cycleStarted,Date.now()))}
+    finally{loading.value=false;fetching=false;clearTimeout(pollTimer);if(!document.hidden)pollTimer=setTimeout(fetchData,pollDelay(refreshSeconds.value,cycleStarted,Date.now()))}
   };
 
   const chartPalette=()=>theme.value==='dark'?{text:'#9cb0c8',line:'rgba(148,163,184,.13)',tip:'#101d30'}:{text:'#65758a',line:'rgba(71,85,105,.12)',tip:'#fff'};
@@ -942,11 +955,12 @@ createApp({setup(){
   };
   const closeDetail=()=>{++trendRequest;++renderVersion;if(trendController)trendController.abort();detailNode.value=null;trendLoading.value=false;clearInterval(detailTimer);disposeCharts();document.body.style.overflow=''};
   const handleKey=e=>{if(e.key==='Escape'&&detailNode.value)closeDetail()};
+  const handleVisibility=()=>{if(document.hidden){clearTimeout(pollTimer)}else{fetchData(true);if(detailNode.value&&trendMode.value!=='route'&&!trendLoading.value)loadTrend(chartHours.value,true,true)}};
   watch(theme,async()=>{applyTheme();if(detailNode.value&&window.echarts&&trendMode.value!=='route'){await nextTick();await afterPaint();if(detailNode.value){if(trendMode.value==='resource')await renderResourceCharts();else renderPingChart()}}});
   watch([keyword,statusFilter,sortBy,pageSize],()=>{page.value=1;localStorage.setItem('probe_page_size',pageSize.value)});
   watch(totalPages,n=>{if(page.value>n)page.value=n});
-  onMounted(()=>{applyTheme();tick();clockTimer=setInterval(tick,1000);fetchData();window.addEventListener('resize',resizeCharts);window.addEventListener('keydown',handleKey)});
-  onUnmounted(()=>{clearTimeout(pollTimer);clearInterval(clockTimer);closeDetail();cancelAnimationFrame(resizeFrame);window.removeEventListener('resize',resizeCharts);window.removeEventListener('keydown',handleKey)});
+  onMounted(()=>{applyTheme();tick();clockTimer=setInterval(tick,1000);fetchData();window.addEventListener('resize',resizeCharts);window.addEventListener('keydown',handleKey);document.addEventListener('visibilitychange',handleVisibility)});
+  onUnmounted(()=>{clearTimeout(pollTimer);clearInterval(clockTimer);closeDetail();cancelAnimationFrame(resizeFrame);window.removeEventListener('resize',resizeCharts);window.removeEventListener('keydown',handleKey);document.removeEventListener('visibilitychange',handleVisibility)});
 
   return{trendLoading,trendError,trendNote,barStyle,inspectBar,stepBar,emptyPing,resourcePoints,pingPoints,servers,groupOrder,pingConfig,returnRouteConfig,siteName,theme,viewMode,keyword,statusFilter,sortBy,activeGroup,page,pageSize,now,today,loading,loadError,refreshSeconds,foldState,cardIpFilter,detailNode,trendMode,chartHours,pingLegend,pingSmooth,pingConnect,pingModalIpFilter,routeHistory,routeHistoryLoading,hourChoices,resourceCards,groupTabs,scopedServers,filteredServers,pageNodes,totalPages,onlineCnt,offlineCnt,availability,attentionCnt,expiringCnt,tcpBlockedCnt,totIn,totOut,spIn,spOut,lastUpdatedText,pingIntervalSeconds,pingIntervalLabel,pingStep,cardInterval,cardPingBadge,cardPingTooltip,st,isOnline,isTCPBlocked,isExpiring,attention,fb,pct,expiryDate,expiryText,expiryTone,formatUptime,shortUptime,lastReportText,countryCode,flagEmoji,flagHtml,ipVer,meters,barColor,monthUsed,trafficPct,cardPings,hasBothIPVersions,getCardIpFilter,setCardIpFilter,filteredCardPings,visiblePings,toggleFold,allNodeRoutes,nodeRoutes,carrierShort,carrierName,routeTierClass,isRouteRecentlyChanged,hasRecentRouteChange,routeTitle,normalizedBars,barClass,barTitle,pingSummary,pingValue,pingTone,lossText,lossTone,shortName,selectGroup,toggleQuickStatus,pollDelay,fetchData,toggleTheme,setView,openDetail,closeDetail,setTrendMode,setPingModalIpFilter,loadTrend,loadRouteHistory,togglePingSeries,renderPingChart};
 }}).mount('#app');
