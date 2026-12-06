@@ -16,9 +16,9 @@ import (
 func defaultReturnRouteTargets() []common.ReturnRouteTarget {
 	enabled := true
 	return []common.ReturnRouteTarget{
-		{Carrier: "CT", Label: "电信回程", Host: "gd-ct-v4.ip.zstaticcdn.com", IPVersion: "v4", Enabled: &enabled},
-		{Carrier: "CU", Label: "联通回程", Host: "gd-cu-v4.ip.zstaticcdn.com", IPVersion: "v4", Enabled: &enabled},
-		{Carrier: "CM", Label: "移动回程", Host: "gd-cm-v4.ip.zstaticcdn.com", IPVersion: "v4", Enabled: &enabled},
+		{Carrier: "CT", Label: "电信回程", Host: "gd-shenzhen-ct-v4.ip.zstaticcdn.com:80", IPVersion: "v4", Enabled: &enabled},
+		{Carrier: "CU", Label: "联通回程", Host: "gd-guangzhou-cu-v4.ip.zstaticcdn.com:80", IPVersion: "v4", Enabled: &enabled},
+		{Carrier: "CM", Label: "移动回程", Host: "gd-guangzhou-cm-v4.ip.zstaticcdn.com:80", IPVersion: "v4", Enabled: &enabled},
 	}
 }
 
@@ -150,6 +150,9 @@ func (m *returnRouteStateMonitor) observe(n common.NodeConfig, routes []common.R
 		key := routeStateKey(n.ID, carrier, ipVer)
 		st := m.states[key]
 		if st == nil {
+			if line == "UNKNOWN" {
+				continue
+			}
 			st = &routeTrackState{
 				Carrier:     carrier,
 				Label:       r.Label,
@@ -321,4 +324,50 @@ func returnRouteHistoryHandler(w http.ResponseWriter, r *http.Request) {
 		items = append(items, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"items": items})
+}
+
+func returnRouteHistoryClearHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodDelete {
+		w.Header().Set("Allow", "POST, DELETE")
+		writeAPIError(w, http.StatusMethodNotAllowed, "仅支持 POST 或 DELETE")
+		return
+	}
+	id := strings.TrimSpace(r.URL.Query().Get("server_id"))
+	if db == nil {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+		return
+	}
+	var err error
+	if id != "" {
+		_, err = db.Exec(`DELETE FROM return_route_history WHERE server_id=?`, id)
+	} else {
+		_, err = db.Exec(`DELETE FROM return_route_history`)
+	}
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "清空回程变动历史失败")
+		return
+	}
+	routeMonitor.Lock()
+	if id != "" {
+		prefix := id + "|"
+		for k, st := range routeMonitor.states {
+			if strings.HasPrefix(k, prefix) && st != nil {
+				st.PrevLine = ""
+				st.ChangedAt = 0
+				st.CandidateLine = ""
+				st.CandidateHits = 0
+			}
+		}
+	} else {
+		for _, st := range routeMonitor.states {
+			if st != nil {
+				st.PrevLine = ""
+				st.ChangedAt = 0
+				st.CandidateLine = ""
+				st.CandidateHits = 0
+			}
+		}
+	}
+	routeMonitor.Unlock()
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
 }

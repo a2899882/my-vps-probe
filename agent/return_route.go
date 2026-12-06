@@ -118,7 +118,7 @@ func (s *returnRouteSampler) runProbe(targets []common.ReturnRouteTarget, key st
 	s.mu.Unlock()
 }
 
-func (s *returnRouteSampler) evaluateIPs(ips []string) (string, []string) {
+func (s *returnRouteSampler) evaluateIPs(ips []string, carrier string) (string, []string) {
 	hops := make([]routeHopInfo, 0, len(ips))
 	hopSummary := make([]string, 0, len(ips))
 	for _, ipStr := range ips {
@@ -135,23 +135,24 @@ func (s *returnRouteSampler) evaluateIPs(ips []string) (string, []string) {
 			}
 		}
 	}
-	return classifyReturnRouteHops(hops), hopSummary
+	return classifyReturnRouteHopsForCarrier(hops, carrier), hopSummary
 }
 
-// probeTarget tries ICMP -> TCP 80 -> UDP -> tracepath in sequence, stopping as
-// soon as a carrier backbone is identified. This reliably penetrates Unicom /
-// Telecom border routers that drop default UDP traceroute probes.
+// probeTarget tries TCP (configured port or 80) -> ICMP -> UDP in sequence,
+// stopping as soon as a carrier backbone is identified. Using TCP first avoids
+// cross-border ICMP/UDP rate-limiting and blackholing at domestic peering edges.
 func (s *returnRouteSampler) probeTarget(t common.ReturnRouteTarget) common.ReturnRouteResult {
 	ipVer := common.NormalizeIPVersion(t.IPVersion)
+	carrier := strings.ToUpper(strings.TrimSpace(t.Carrier))
 	bestLine := "UNKNOWN"
 	var bestHops []string
 
-	for _, mode := range []string{"icmp", "tcp", "udp"} {
+	for _, mode := range []string{"tcp", "icmp", "udp"} {
 		ips := traceRouteIPs(t.Host, ipVer, mode)
 		if len(ips) == 0 {
 			continue
 		}
-		line, hopSummary := s.evaluateIPs(ips)
+		line, hopSummary := s.evaluateIPs(ips, carrier)
 		if len(hopSummary) > len(bestHops) {
 			bestHops = hopSummary
 		}
@@ -164,7 +165,7 @@ func (s *returnRouteSampler) probeTarget(t common.ReturnRouteTarget) common.Retu
 
 	label := strings.TrimSpace(t.Label)
 	if label == "" {
-		switch strings.ToUpper(t.Carrier) {
+		switch carrier {
 		case "CT":
 			label = "电信回程"
 		case "CU":
@@ -176,7 +177,7 @@ func (s *returnRouteSampler) probeTarget(t common.ReturnRouteTarget) common.Retu
 		}
 	}
 	return common.ReturnRouteResult{
-		Carrier:   strings.ToUpper(strings.TrimSpace(t.Carrier)),
+		Carrier:   carrier,
 		Label:     label,
 		IPVersion: ipVer,
 		Line:      bestLine,
@@ -188,12 +189,27 @@ func (s *returnRouteSampler) probeTarget(t common.ReturnRouteTarget) common.Retu
 var routeIPv4Pattern = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 var routeIPv6Pattern = regexp.MustCompile(`\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}\b`)
 
-func traceRouteIPs(rawHost, ipVersion, mode string) []string {
-	host := strings.TrimSpace(rawHost)
-	if h, _, err := net.SplitHostPort(host); err == nil {
+func parseTargetHostPort(rawHost string) (string, string) {
+	raw := strings.TrimSpace(rawHost)
+	raw = strings.TrimPrefix(raw, "http://")
+	raw = strings.TrimPrefix(raw, "https://")
+	if idx := strings.Index(raw, "/"); idx != -1 {
+		raw = raw[:idx]
+	}
+	host := raw
+	port := "80"
+	if h, p, err := net.SplitHostPort(raw); err == nil {
 		host = h
+		if strings.TrimSpace(p) != "" {
+			port = strings.TrimSpace(p)
+		}
 	}
 	host = strings.Trim(host, "[]")
+	return host, port
+}
+
+func traceRouteIPs(rawHost, ipVersion, mode string) []string {
+	host, port := parseTargetHostPort(rawHost)
 	if host == "" {
 		return nil
 	}
@@ -209,7 +225,7 @@ func traceRouteIPs(rawHost, ipVersion, mode string) []string {
 			if mode == "icmp" {
 				args = append(args, "-I")
 			} else if mode == "tcp" {
-				args = append(args, "-T", "-p", "80")
+				args = append(args, "-T", "-p", port)
 			}
 			args = append(args, host)
 			out, err = exec.CommandContext(ctx, bin, args...).CombinedOutput()
@@ -226,7 +242,7 @@ func traceRouteIPs(rawHost, ipVersion, mode string) []string {
 			if mode == "icmp" {
 				args = append(args, "-I")
 			} else if mode == "tcp" {
-				args = append(args, "-T", "-p", "80")
+				args = append(args, "-T", "-p", port)
 			}
 			args = append(args, host)
 			out, err = exec.CommandContext(ctx, bin, args...).CombinedOutput()
@@ -349,13 +365,19 @@ func queryCymruASN(ipStr string) int {
 }
 
 func classifyReturnRouteHops(hops []routeHopInfo) string {
+	return classifyReturnRouteHopsForCarrier(hops, "")
+}
+
+func classifyReturnRouteHopsForCarrier(hops []routeHopInfo, carrier string) string {
 	if len(hops) == 0 {
 		return "UNKNOWN"
 	}
+	c := strings.ToUpper(strings.TrimSpace(carrier))
 
 	hasCUG := false
 	has9929 := false
 	has4837 := false
+	has5943 := false
 	for _, h := range hops {
 		if h.ASN == 10099 {
 			hasCUG = true
@@ -365,6 +387,9 @@ func classifyReturnRouteHops(hops []routeHopInfo) string {
 		}
 		if h.ASN == 4837 || isPrefixMatch(h.IP, "219.158.") {
 			has4837 = true
+		}
+		if h.ASN == 4809 || isPrefixMatch(h.IP, "59.43.") {
+			has5943 = true
 		}
 	}
 
@@ -383,10 +408,13 @@ func classifyReturnRouteHops(hops []routeHopInfo) string {
 			}
 			return "9929"
 		}
-		if h.ASN == 58807 || isPrefixMatch(h.IP, "58.254.") {
+	}
+
+	for _, h := range hops {
+		if h.ASN == 58807 || isPrefixMatch(h.IP, "223.120.", "58.254.") {
 			return "CMIN2"
 		}
-		if h.ASN == 58453 || isPrefixMatch(h.IP, "223.120.", "223.118.", "223.119.") {
+		if h.ASN == 58453 || isPrefixMatch(h.IP, "223.118.", "223.119.") {
 			return "CMI"
 		}
 	}
@@ -425,12 +453,21 @@ func classifyReturnRouteHops(hops []routeHopInfo) string {
 
 	for _, h := range hops {
 		if h.ASN == 4134 || h.ASN == 4812 || isPrefixMatch(h.IP, "202.97.") {
+			if !has5943 && len(hops) <= 3 {
+				return "UNKNOWN"
+			}
 			return "163"
 		}
 		if h.ASN == 4837 || isPrefixMatch(h.IP, "219.158.") {
+			if c == "CU" && len(hops) <= 5 {
+				return "UNKNOWN"
+			}
 			return "4837"
 		}
 		if h.ASN == 9808 || h.ASN == 56040 || h.ASN == 56041 || h.ASN == 56046 || isPrefixMatch(h.IP, "221.183.", "221.176.") {
+			if c == "CM" && len(hops) <= 4 {
+				return "UNKNOWN"
+			}
 			return "CMNET"
 		}
 	}

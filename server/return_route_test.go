@@ -53,3 +53,33 @@ func TestReturnRouteForNodeFilter(t *testing.T) {
 		t.Fatalf("expected disabled with 0 targets for nat-2, got %+v", skipped)
 	}
 }
+
+func TestReturnRouteUnknownDoesNotCorruptBaselineOrDebounce(t *testing.T) {
+	m := returnRouteStateMonitor{states: make(map[string]*routeTrackState)}
+	node := common.NodeConfig{ID: "rak-3", Name: "rak cn2 03", Group: "US中转"}
+	cfg := common.ReturnRouteConfig{Enabled: true, IntervalMinutes: 30, NotifyChange: true, ConfirmCount: 3}
+	now := time.Unix(1700001000, 0)
+
+	// Initial UNKNOWN probe should not lock baseline
+	m.observe(node, []common.ReturnRouteResult{{Carrier: "CU", Label: "联通回程", IPVersion: "v4", Line: "UNKNOWN", CheckedAt: 100}}, cfg, now)
+	if _, exists := m.states[routeStateKey("rak-3", "CU", "v4")]; exists {
+		t.Fatal("initial UNKNOWN should not lock baseline")
+	}
+
+	// First valid probe sets baseline silently
+	m.observe(node, []common.ReturnRouteResult{{Carrier: "CU", Label: "联通回程", IPVersion: "v4", Line: "CN2 GIA", CheckedAt: 200}}, cfg, now.Add(time.Minute))
+	if alerts := m.drainAlerts(); len(alerts) != 0 {
+		t.Fatalf("valid baseline after UNKNOWN should not alert, got %+v", alerts)
+	}
+
+	// Repeated UNKNOWN probes during peak congestion must preserve CN2 GIA without alerting
+	m.observe(node, []common.ReturnRouteResult{{Carrier: "CU", Label: "联通回程", IPVersion: "v4", Line: "UNKNOWN", CheckedAt: 300}}, cfg, now.Add(2*time.Minute))
+	m.observe(node, []common.ReturnRouteResult{{Carrier: "CU", Label: "联通回程", IPVersion: "v4", Line: "UNKNOWN", CheckedAt: 400}}, cfg, now.Add(3*time.Minute))
+	if alerts := m.drainAlerts(); len(alerts) != 0 {
+		t.Fatalf("UNKNOWN probes should never alert, got %+v", alerts)
+	}
+	enriched := m.enrich("rak-3", []common.ReturnRouteResult{{Carrier: "CU", Label: "联通回程", IPVersion: "v4", Line: "UNKNOWN", CheckedAt: 400}})
+	if len(enriched) != 1 || enriched[0].Line != "CN2 GIA" {
+		t.Fatalf("expected enriched line to preserve CN2 GIA, got %+v", enriched)
+	}
+}

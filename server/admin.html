@@ -149,7 +149,7 @@
         <section class="panel section">
           <div class="section-head">
             <div><div class="section-title">三网回程线路探测与变动检测</div><div class="section-note">自动识别 CN2 GIA / CN2 GT / 163 / 9929 / CUG VIP / 4837 / CMIN2 / CMI / CMNET，并在路由切换时记录历史与推送 TG</div></div>
-            <div class="row"><button class="btn btn-soft btn-sm" type="button" @click="openReturnRoutePicker">选择检测机器 ({{ returnRouteSelectedCount }} / {{ cfg.nodes.length }})</button><button class="btn btn-soft btn-sm" type="button" @click="addReturnRouteTarget">＋ 新增回程目标</button></div>
+            <div class="row"><button class="btn btn-soft btn-sm" type="button" @click="openReturnRoutePicker">选择检测机器 ({{ returnRouteSelectedCount }} / {{ cfg.nodes.length }})</button><button class="btn btn-soft btn-sm" type="button" @click="addReturnRouteTarget">＋ 新增回程目标</button><button class="btn btn-soft btn-sm" type="button" @click="clearReturnRouteHistory">清空变动历史</button></div>
           </div>
           <div class="notify-rule" :class="{enabled:cfg.return_route.enabled}" style="margin-bottom:12px">
             <div class="row" style="justify-content:space-between">
@@ -554,7 +554,7 @@ createApp({setup(){
     if(added){dirty.value=true;showToast(`已添加 ${added} 个 ${ver.toUpperCase()} 预设目标`)}else showToast('预设目标已存在',false);
   };
   const removePing=i=>{cfg.ping_tasks.splice(i,1);dirty.value=true};
-  const addReturnRouteTarget=()=>{cfg.return_route.targets.push({carrier:'CT',label:'电信回程',host:'',ip_version:'v4',enabled:true,node_ids:null});dirty.value=true};
+  const addReturnRouteTarget=()=>{cfg.return_route.targets.push({carrier:'CT',label:'电信回程',host:'',ip_version:'v4',enabled:true,node_ids:null});dirty.value=true};const clearReturnRouteHistory=async()=>{if(!authHeader)return;if(!confirm('确定清空所有机器的三网回程变动历史记录吗？'))return;try{const r=await fetch('/api/admin/return_route_history/clear',{method:'POST',headers:{Authorization:authHeader}});if(!r.ok)throw new Error('清空失败：'+r.status);showToast('已清空回程变动历史记录')}catch(e){showToast(e.message,false)}};
   const removeReturnRouteTarget=i=>{cfg.return_route.targets.splice(i,1);dirty.value=true};
   const pingNodeSelected=(t,id)=>t?.node_ids===null||t?.node_ids?.includes(id);
   const pingSelectedCount=t=>!t?0:t.node_ids===null?cfg.nodes.length:t.node_ids.length;

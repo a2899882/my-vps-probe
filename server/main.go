@@ -699,6 +699,7 @@ func main() {
 	http.HandleFunc("/api/ping_history", trendHistoryHandler("ping"))
 	http.HandleFunc("/api/resource_history", trendHistoryHandler("resource"))
 	http.HandleFunc("/api/return_route_history", returnRouteHistoryHandler)
+	http.HandleFunc("/api/admin/return_route_history/clear", basicAuth(returnRouteHistoryClearHandler))
 	fmt.Println("🚀 My VPS Probe 已启动，监听 :8080")
 	server := &http.Server{
 		Addr:              ":8080",
