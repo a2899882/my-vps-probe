@@ -87,7 +87,26 @@ OS_NAME=$(detect_os)
 DL_URL="${BASE_URL}/probe-agent-${AGENT_ARCH}"
 echo "🚀 部署 My VPS Probe 被控端（${OS_NAME} / ${AGENT_ARCH}）"
 
+ensure_traceroute() {
+  if command -v traceroute >/dev/null 2>&1; then
+    return
+  fi
+  echo "🔎 安装 traceroute（用于三网回程线路探测）"
+  if command -v apk >/dev/null 2>&1; then
+    apk add --no-cache traceroute >/dev/null 2>&1 || true
+  elif command -v apt-get >/dev/null 2>&1; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq >/dev/null 2>&1 || true
+    apt-get install -y -qq traceroute >/dev/null 2>&1 || true
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y -q traceroute >/dev/null 2>&1 || true
+  elif command -v yum >/dev/null 2>&1; then
+    yum install -y -q traceroute >/dev/null 2>&1 || true
+  fi
+}
+
 ensure_downloader
+ensure_traceroute
 mkdir -p /etc/probe
 chmod 0755 /etc/probe
 TMP_AGENT=$(mktemp /etc/probe/.probe-agent.XXXXXX)

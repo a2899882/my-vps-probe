@@ -16,9 +16,9 @@ import (
 func defaultReturnRouteTargets() []common.ReturnRouteTarget {
 	enabled := true
 	return []common.ReturnRouteTarget{
-		{Carrier: "CT", Label: "电信回程", Host: "gd-shenzhen-ct-v4.ip.zstaticcdn.com:80", IPVersion: "v4", Enabled: &enabled},
-		{Carrier: "CU", Label: "联通回程", Host: "gd-guangzhou-cu-v4.ip.zstaticcdn.com:80", IPVersion: "v4", Enabled: &enabled},
-		{Carrier: "CM", Label: "移动回程", Host: "gd-guangzhou-cm-v4.ip.zstaticcdn.com:80", IPVersion: "v4", Enabled: &enabled},
+		{Carrier: "CT", Label: "电信回程", Host: "58.60.188.222:80", IPVersion: "v4", Enabled: &enabled},
+		{Carrier: "CU", Label: "联通回程", Host: "210.21.196.6:80", IPVersion: "v4", Enabled: &enabled},
+		{Carrier: "CM", Label: "移动回程", Host: "120.196.165.24:80", IPVersion: "v4", Enabled: &enabled},
 	}
 }
 
@@ -97,6 +97,7 @@ type routeTrackState struct {
 	CheckedAt     int64
 	CandidateLine string
 	CandidateHits int
+	ConfirmCount  int
 	Hops          []string
 }
 
@@ -114,7 +115,7 @@ type pendingRouteAlert struct {
 
 type returnRouteStateMonitor struct {
 	sync.Mutex
-	states        map[string]*routeTrackState // key: nodeID|carrier|ipVersion
+	states        map[string]*routeTrackState // key: nodeID|carrier|ipVersion|label
 	pendingAlerts []pendingRouteAlert
 }
 
@@ -122,8 +123,49 @@ var routeMonitor = returnRouteStateMonitor{
 	states: make(map[string]*routeTrackState),
 }
 
-func routeStateKey(nodeID, carrier, ipVersion string) string {
-	return nodeID + "|" + strings.ToUpper(carrier) + "|" + common.NormalizeIPVersion(ipVersion)
+func routeStateKey(nodeID, carrier, ipVersion, label string) string {
+	return nodeID + "|" + strings.ToUpper(strings.TrimSpace(carrier)) + "|" + common.NormalizeIPVersion(ipVersion) + "|" + strings.TrimSpace(label)
+}
+
+func returnRouteTargetsSignature(cfg common.ReturnRouteConfig) string {
+	var b strings.Builder
+	for _, t := range cfg.Targets {
+		if !common.BoolEnabled(t.Enabled) {
+			continue
+		}
+		b.WriteString(strings.ToUpper(strings.TrimSpace(t.Carrier)))
+		b.WriteByte(':')
+		b.WriteString(strings.TrimSpace(t.Label))
+		b.WriteByte(':')
+		b.WriteString(strings.TrimSpace(t.Host))
+		b.WriteByte(':')
+		b.WriteString(common.NormalizeIPVersion(t.IPVersion))
+		b.WriteByte(';')
+	}
+	return b.String()
+}
+
+func (m *returnRouteStateMonitor) resetOnConfigChange(oldCfg, newCfg common.ReturnRouteConfig) {
+	if oldCfg.Enabled == newCfg.Enabled && returnRouteTargetsSignature(oldCfg) == returnRouteTargetsSignature(newCfg) {
+		return
+	}
+	m.Lock()
+	m.states = make(map[string]*routeTrackState)
+	m.Unlock()
+}
+
+func (m *returnRouteStateMonitor) pruneNodes(validNodes map[string]string) {
+	m.Lock()
+	for k := range m.states {
+		idx := strings.IndexByte(k, '|')
+		if idx <= 0 {
+			continue
+		}
+		if _, ok := validNodes[k[:idx]]; !ok {
+			delete(m.states, k)
+		}
+	}
+	m.Unlock()
 }
 
 func (m *returnRouteStateMonitor) observe(n common.NodeConfig, routes []common.ReturnRouteResult, cfg common.ReturnRouteConfig, now time.Time) {
@@ -147,19 +189,20 @@ func (m *returnRouteStateMonitor) observe(n common.NodeConfig, routes []common.R
 		if line == "" {
 			line = "UNKNOWN"
 		}
-		key := routeStateKey(n.ID, carrier, ipVer)
+		key := routeStateKey(n.ID, carrier, ipVer, r.Label)
 		st := m.states[key]
 		if st == nil {
 			if line == "UNKNOWN" {
 				continue
 			}
 			st = &routeTrackState{
-				Carrier:     carrier,
-				Label:       r.Label,
-				IPVersion:   ipVer,
-				CurrentLine: line,
-				CheckedAt:   r.CheckedAt,
-				Hops:        append([]string(nil), r.Hops...),
+				Carrier:      carrier,
+				Label:        r.Label,
+				IPVersion:    ipVer,
+				CurrentLine:  line,
+				CheckedAt:    r.CheckedAt,
+				ConfirmCount: confirmCount,
+				Hops:         append([]string(nil), r.Hops...),
 			}
 			m.states[key] = st
 			continue
@@ -171,7 +214,7 @@ func (m *returnRouteStateMonitor) observe(n common.NodeConfig, routes []common.R
 		}
 		st.Label = r.Label
 		st.CheckedAt = r.CheckedAt
-		st.Hops = append([]string(nil), r.Hops...)
+		st.ConfirmCount = confirmCount
 
 		if line == "UNKNOWN" {
 			continue
@@ -180,15 +223,19 @@ func (m *returnRouteStateMonitor) observe(n common.NodeConfig, routes []common.R
 			st.CurrentLine = line
 			st.CandidateLine = ""
 			st.CandidateHits = 0
+			st.Hops = append([]string(nil), r.Hops...)
 			continue
 		}
 		if line == st.CurrentLine {
 			st.CandidateLine = ""
 			st.CandidateHits = 0
+			st.Hops = append([]string(nil), r.Hops...)
 			continue
 		}
 
-		// Candidate route change detected; apply debounce confirmation
+		// Candidate route change detected; apply debounce confirmation.
+		// Do not overwrite st.Hops until the new line is confirmed so the
+		// displayed line badge and hop list remain consistent.
 		if st.CandidateLine == line {
 			st.CandidateHits++
 		} else {
@@ -202,6 +249,7 @@ func (m *returnRouteStateMonitor) observe(n common.NodeConfig, routes []common.R
 			st.ChangedAt = now.Unix()
 			st.CandidateLine = ""
 			st.CandidateHits = 0
+			st.Hops = append([]string(nil), r.Hops...)
 
 			saveReturnRouteChange(n.ID, carrier, st.Label, ipVer, oldLine, line, st.Hops, now)
 			if cfg.NotifyChange {
@@ -235,6 +283,19 @@ func (m *returnRouteStateMonitor) drainAlerts() []pendingRouteAlert {
 	return out
 }
 
+func (m *returnRouteStateMonitor) requeueAlerts(alerts []pendingRouteAlert) {
+	if len(alerts) == 0 {
+		return
+	}
+	m.Lock()
+	defer m.Unlock()
+	combined := append(alerts, m.pendingAlerts...)
+	if len(combined) > 200 {
+		combined = combined[len(combined)-200:]
+	}
+	m.pendingAlerts = combined
+}
+
 func (m *returnRouteStateMonitor) enrich(nodeID string, reported []common.ReturnRouteResult) []common.ReturnRouteResult {
 	if len(reported) == 0 {
 		return nil
@@ -245,13 +306,21 @@ func (m *returnRouteStateMonitor) enrich(nodeID string, reported []common.Return
 	for _, r := range reported {
 		item := r
 		item.IPVersion = common.NormalizeIPVersion(item.IPVersion)
-		key := routeStateKey(nodeID, item.Carrier, item.IPVersion)
+		key := routeStateKey(nodeID, item.Carrier, item.IPVersion, item.Label)
 		if st, ok := m.states[key]; ok {
 			if st.CurrentLine != "" && st.CurrentLine != "UNKNOWN" {
 				item.Line = st.CurrentLine
+				if len(st.Hops) > 0 {
+					item.Hops = append([]string(nil), st.Hops...)
+				}
 			}
 			item.PrevLine = st.PrevLine
 			item.ChangedAt = st.ChangedAt
+			if st.CandidateLine != "" && st.CandidateHits > 0 {
+				item.CandidateLine = st.CandidateLine
+				item.CandidateHits = st.CandidateHits
+				item.ConfirmCount = st.ConfirmCount
+			}
 		}
 		out = append(out, item)
 	}

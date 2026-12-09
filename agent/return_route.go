@@ -20,12 +20,13 @@ type routeHopInfo struct {
 }
 
 type returnRouteSampler struct {
-	mu       sync.RWMutex
-	running  bool
-	lastRun  time.Time
-	lastKey  string
-	results  []common.ReturnRouteResult
-	asnCache map[string]int
+	mu             sync.RWMutex
+	running        bool
+	lastRun        time.Time
+	lastKey        string
+	unknownRetries int
+	results        []common.ReturnRouteResult
+	asnCache       map[string]int
 }
 
 func newReturnRouteSampler() *returnRouteSampler {
@@ -49,6 +50,8 @@ func returnRouteConfigKey(cfg common.ReturnRouteConfig) string {
 		}
 		b.WriteString(t.Carrier)
 		b.WriteByte(':')
+		b.WriteString(t.Label)
+		b.WriteByte(':')
 		b.WriteString(t.Host)
 		b.WriteByte(':')
 		b.WriteString(common.NormalizeIPVersion(t.IPVersion))
@@ -57,11 +60,24 @@ func returnRouteConfigKey(cfg common.ReturnRouteConfig) string {
 	return b.String()
 }
 
+func allReturnRoutesUnknown(results []common.ReturnRouteResult) bool {
+	if len(results) == 0 {
+		return false
+	}
+	for _, r := range results {
+		if r.Line != "" && r.Line != "UNKNOWN" {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *returnRouteSampler) resultsFor(cfg common.ReturnRouteConfig, now time.Time) []common.ReturnRouteResult {
 	if !cfg.Enabled || len(cfg.Targets) == 0 {
 		s.mu.Lock()
 		s.results = nil
 		s.lastKey = ""
+		s.unknownRetries = 0
 		s.mu.Unlock()
 		return nil
 	}
@@ -72,9 +88,17 @@ func (s *returnRouteSampler) resultsFor(cfg common.ReturnRouteConfig, now time.T
 	key := returnRouteConfigKey(cfg)
 
 	s.mu.Lock()
-	shouldRun := !s.running && (s.lastKey != key || s.lastRun.IsZero() || now.Sub(s.lastRun) >= time.Duration(interval)*time.Minute)
+	configChanged := s.lastKey != key
+	if configChanged {
+		s.unknownRetries = 0
+	}
+	retryDue := allReturnRoutesUnknown(s.results) && s.unknownRetries < 2 && !s.lastRun.IsZero() && now.Sub(s.lastRun) >= 2*time.Minute
+	shouldRun := !s.running && (configChanged || s.lastRun.IsZero() || now.Sub(s.lastRun) >= time.Duration(interval)*time.Minute || retryDue)
 	if shouldRun {
 		s.running = true
+		if retryDue && !configChanged {
+			s.unknownRetries++
+		}
 		targets := append([]common.ReturnRouteTarget(nil), cfg.Targets...)
 		go s.runProbe(targets, key)
 	}
@@ -115,17 +139,37 @@ func (s *returnRouteSampler) runProbe(targets []common.ReturnRouteTarget, key st
 	s.results = results
 	s.lastRun = time.Now()
 	s.lastKey = key
+	if !allReturnRoutesUnknown(results) {
+		s.unknownRetries = 0
+	}
 	s.mu.Unlock()
 }
 
 func (s *returnRouteSampler) evaluateIPs(ips []string, carrier string) (string, []string) {
-	hops := make([]routeHopInfo, 0, len(ips))
-	hopSummary := make([]string, 0, len(ips))
+	publicIPs := make([]string, 0, len(ips))
 	for _, ipStr := range ips {
-		if !isPublicRouteIP(ipStr) {
-			continue
+		if isPublicRouteIP(ipStr) {
+			publicIPs = append(publicIPs, ipStr)
 		}
-		asn := s.lookupASN(ipStr)
+	}
+	asns := make([]int, len(publicIPs))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for i, ipStr := range publicIPs {
+		wg.Add(1)
+		go func(idx int, addr string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			asns[idx] = s.lookupASN(addr)
+		}(i, ipStr)
+	}
+	wg.Wait()
+
+	hops := make([]routeHopInfo, 0, len(publicIPs))
+	hopSummary := make([]string, 0, len(publicIPs))
+	for i, ipStr := range publicIPs {
+		asn := asns[i]
 		hops = append(hops, routeHopInfo{IP: ipStr, ASN: asn})
 		if len(hopSummary) < 12 {
 			if asn > 0 {
@@ -138,6 +182,27 @@ func (s *returnRouteSampler) evaluateIPs(ips []string, carrier string) (string, 
 	return classifyReturnRouteHopsForCarrier(hops, carrier), hopSummary
 }
 
+func resolveTargetOnce(rawHost, ipVer string) string {
+	host, port := parseTargetHostPort(rawHost)
+	if host == "" {
+		return rawHost
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return rawHost
+	}
+	ipNet := "ip4"
+	if ipVer == "v6" {
+		ipNet = "ip6"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIP(ctx, ipNet, host)
+	if err != nil || len(ips) == 0 {
+		return rawHost
+	}
+	return net.JoinHostPort(ips[0].String(), port)
+}
+
 // probeTarget tries TCP (configured port or 80) -> ICMP -> UDP in sequence,
 // stopping as soon as a carrier backbone is identified. Using TCP first avoids
 // cross-border ICMP/UDP rate-limiting and blackholing at domestic peering edges.
@@ -146,9 +211,10 @@ func (s *returnRouteSampler) probeTarget(t common.ReturnRouteTarget) common.Retu
 	carrier := strings.ToUpper(strings.TrimSpace(t.Carrier))
 	bestLine := "UNKNOWN"
 	var bestHops []string
+	resolvedTarget := resolveTargetOnce(t.Host, ipVer)
 
 	for _, mode := range []string{"tcp", "icmp", "udp"} {
-		ips := traceRouteIPs(t.Host, ipVer, mode)
+		ips := traceRouteIPs(resolvedTarget, ipVer, mode)
 		if len(ips) == 0 {
 			continue
 		}
@@ -214,14 +280,16 @@ func traceRouteIPs(rawHost, ipVersion, mode string) []string {
 		return nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	// Keep per-hop wait at 1s and max hops at 16 so traceroute completes well
+	// before the 22s context deadline and flushes stdout cleanly.
+	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
 	defer cancel()
 
 	var out []byte
 	var err error
 	if ipVersion == "v6" {
 		if bin, lookErr := exec.LookPath("traceroute"); lookErr == nil {
-			args := []string{"-6", "-n", "-q", "1", "-w", "2", "-m", "18"}
+			args := []string{"-6", "-n", "-q", "1", "-w", "1", "-m", "16"}
 			if mode == "icmp" {
 				args = append(args, "-I")
 			} else if mode == "tcp" {
@@ -231,14 +299,14 @@ func traceRouteIPs(rawHost, ipVersion, mode string) []string {
 			out, err = exec.CommandContext(ctx, bin, args...).CombinedOutput()
 		} else if mode == "udp" {
 			if bin, lookErr := exec.LookPath("traceroute6"); lookErr == nil {
-				out, err = exec.CommandContext(ctx, bin, "-n", "-q", "1", "-w", "2", "-m", "18", host).CombinedOutput()
+				out, err = exec.CommandContext(ctx, bin, "-n", "-q", "1", "-w", "1", "-m", "16", host).CombinedOutput()
 			} else if bin, lookErr := exec.LookPath("tracepath6"); lookErr == nil {
-				out, err = exec.CommandContext(ctx, bin, "-n", "-m", "18", host).CombinedOutput()
+				out, err = exec.CommandContext(ctx, bin, "-n", "-m", "16", host).CombinedOutput()
 			}
 		}
 	} else {
 		if bin, lookErr := exec.LookPath("traceroute"); lookErr == nil {
-			args := []string{"-4", "-n", "-q", "1", "-w", "2", "-m", "18"}
+			args := []string{"-4", "-n", "-q", "1", "-w", "1", "-m", "16"}
 			if mode == "icmp" {
 				args = append(args, "-I")
 			} else if mode == "tcp" {
@@ -247,11 +315,11 @@ func traceRouteIPs(rawHost, ipVersion, mode string) []string {
 			args = append(args, host)
 			out, err = exec.CommandContext(ctx, bin, args...).CombinedOutput()
 			if err != nil && len(out) == 0 && mode == "udp" {
-				out, err = exec.CommandContext(ctx, bin, "-n", "-q", "1", "-w", "2", "-m", "18", host).CombinedOutput()
+				out, err = exec.CommandContext(ctx, bin, "-n", "-q", "1", "-w", "1", "-m", "16", host).CombinedOutput()
 			}
 		} else if mode == "udp" {
 			if bin, lookErr := exec.LookPath("tracepath"); lookErr == nil {
-				out, err = exec.CommandContext(ctx, bin, "-n", "-m", "18", host).CombinedOutput()
+				out, err = exec.CommandContext(ctx, bin, "-n", "-m", "16", host).CombinedOutput()
 			}
 		}
 	}
@@ -322,6 +390,15 @@ func (s *returnRouteSampler) lookupASN(ipStr string) int {
 	return asn
 }
 
+func isKnownCarrierASN(asn int) bool {
+	switch asn {
+	case 4809, 23764, 4134, 4812, 9929, 10099, 4837, 58807, 58453, 9808, 56040, 56041, 56046:
+		return true
+	default:
+		return false
+	}
+}
+
 func queryCymruASN(ipStr string) int {
 	ip := net.ParseIP(ipStr)
 	if ip == nil {
@@ -357,11 +434,20 @@ func queryCymruASN(ipStr string) int {
 	if len(fields) == 0 {
 		return 0
 	}
-	asn, err := strconv.Atoi(fields[0])
-	if err != nil || asn <= 0 {
-		return 0
+	firstValid := 0
+	for _, f := range fields {
+		asn, err := strconv.Atoi(f)
+		if err != nil || asn <= 0 {
+			continue
+		}
+		if firstValid == 0 {
+			firstValid = asn
+		}
+		if isKnownCarrierASN(asn) {
+			return asn
+		}
 	}
-	return asn
+	return firstValid
 }
 
 func classifyReturnRouteHops(hops []routeHopInfo) string {
@@ -382,10 +468,10 @@ func classifyReturnRouteHopsForCarrier(hops []routeHopInfo, carrier string) stri
 		if h.ASN == 10099 {
 			hasCUG = true
 		}
-		if h.ASN == 9929 || isPrefixMatch(h.IP, "218.105.", "210.51.", "210.13.") {
+		if h.ASN == 9929 || (h.ASN == 0 && isPrefixMatch(h.IP, "218.105.", "210.51.", "210.13.")) {
 			has9929 = true
 		}
-		if h.ASN == 4837 || isPrefixMatch(h.IP, "219.158.") {
+		if h.ASN == 4837 || (h.ASN == 0 && isPrefixMatch(h.IP, "219.158.")) {
 			has4837 = true
 		}
 		if h.ASN == 4809 || isPrefixMatch(h.IP, "59.43.") {
@@ -402,7 +488,7 @@ func classifyReturnRouteHopsForCarrier(hops []routeHopInfo, carrier string) stri
 				return "CUG"
 			}
 		}
-		if h.ASN == 9929 || isPrefixMatch(h.IP, "218.105.", "210.51.", "210.13.") {
+		if h.ASN == 9929 || (h.ASN == 0 && isPrefixMatch(h.IP, "218.105.", "210.51.", "210.13.")) {
 			if hasCUG {
 				return "CUG VIP"
 			}
@@ -410,11 +496,16 @@ func classifyReturnRouteHopsForCarrier(hops []routeHopInfo, carrier string) stri
 		}
 	}
 
+	// Check explicit AS58807 (CMIN2) across all hops before AS58453 (CMI).
+	// Only fall back to 223.120./58.254. prefixes when ASN lookup returned 0,
+	// because 223.120.0.0/16 contains both AS58453 (CMI) and AS58807 (CMIN2).
 	for _, h := range hops {
-		if h.ASN == 58807 || isPrefixMatch(h.IP, "223.120.", "58.254.") {
+		if h.ASN == 58807 || (h.ASN == 0 && isPrefixMatch(h.IP, "223.120.", "58.254.")) {
 			return "CMIN2"
 		}
-		if h.ASN == 58453 || isPrefixMatch(h.IP, "223.118.", "223.119.") {
+	}
+	for _, h := range hops {
+		if h.ASN == 58453 || (h.ASN == 0 && isPrefixMatch(h.IP, "223.118.", "223.119.")) {
 			return "CMI"
 		}
 	}

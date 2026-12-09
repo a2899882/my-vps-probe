@@ -479,6 +479,7 @@ func main() {
 				writeAPIError(w, http.StatusBadRequest, err.Error())
 				return
 			}
+			oldRR := appConfig.ReturnRoute
 			renewNodes(newConfig.Nodes, time.Now())
 			if err := saveAppConfig(newConfig); err != nil {
 				configMutex.Unlock()
@@ -488,6 +489,7 @@ func main() {
 			}
 			appConfig = newConfig
 			configMutex.Unlock()
+			routeMonitor.resetOnConfigChange(oldRR, newConfig.ReturnRoute)
 
 			hotPushAllAgents()
 			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})

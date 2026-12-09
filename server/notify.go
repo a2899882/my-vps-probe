@@ -378,26 +378,30 @@ func runNotifications() {
 	now := time.Now()
 	pending, clear := collectNotifications(tg, nodes, statuses, resourceMonitor.snapshot(), events, seconds, now)
 
-	// Drain confirmed return-route change alerts
-	if routeAlerts := routeMonitor.drainAlerts(); len(routeAlerts) > 0 && tg.ready() && rrCfg.Enabled && rrCfg.NotifyChange {
-		for _, a := range routeAlerts {
-			if tg.excludes(a.NodeID) {
-				continue
-			}
-			verTag := strings.ToUpper(common.NormalizeIPVersion(a.IPVersion))
-			pending = append(pending, notification{
-				NodeID: a.NodeID,
-				Kind:   "return_route_change",
-				Message: fmt.Sprintf(
-					"🔀 三网回程线路变动\n名称：%s\n分组：%s\n线路目标：%s (%s %s)\n线路变化：%s ➔ %s\n检测时间：%s",
-					a.NodeName, displayGroup(a.Group), a.Label, a.Carrier, verTag, a.OldLine, a.NewLine, a.ChangedAt.Format("2006-01-02 15:04:05"),
-				),
-			})
-		}
-	}
-
 	for _, key := range clear {
 		releaseEvent(key)
+	}
+	var drainedRouteAlerts []pendingRouteAlert
+	if !now.Before(notificationNextAttempt) {
+		if !tg.ready() || !rrCfg.Enabled || !rrCfg.NotifyChange {
+			_ = routeMonitor.drainAlerts()
+		} else if routeAlerts := routeMonitor.drainAlerts(); len(routeAlerts) > 0 {
+			for _, a := range routeAlerts {
+				if tg.excludes(a.NodeID) {
+					continue
+				}
+				drainedRouteAlerts = append(drainedRouteAlerts, a)
+				verTag := strings.ToUpper(common.NormalizeIPVersion(a.IPVersion))
+				pending = append(pending, notification{
+					NodeID: a.NodeID,
+					Kind:   "return_route_change",
+					Message: fmt.Sprintf(
+						"🔀 三网回程线路变动\n名称：%s\n分组：%s\n线路目标：%s (%s %s)\n线路变化：%s ➔ %s\n检测时间：%s",
+						a.NodeName, displayGroup(a.Group), a.Label, a.Carrier, verTag, a.OldLine, a.NewLine, a.ChangedAt.Format("2006-01-02 15:04:05"),
+					),
+				})
+			}
+		}
 	}
 	if len(pending) == 0 || now.Before(notificationNextAttempt) {
 		return
@@ -406,6 +410,7 @@ func runNotifications() {
 	err = sendTelegram(tg, text)
 	notificationNextAttempt = now.Add(5 * time.Second)
 	if err != nil {
+		routeMonitor.requeueAlerts(drainedRouteAlerts)
 		wait := 30 * time.Second
 		var retry *telegramRetryError
 		if errors.As(err, &retry) {
@@ -413,6 +418,16 @@ func runNotifications() {
 		}
 		notificationNextAttempt = time.Now().Add(wait)
 		log.Printf("Telegram notification failed: %v", err)
+	} else if len(drainedRouteAlerts) > 0 {
+		sentRouteCount := 0
+		for _, n := range batch {
+			if n.Kind == "return_route_change" {
+				sentRouteCount++
+			}
+		}
+		if sentRouteCount < len(drainedRouteAlerts) {
+			routeMonitor.requeueAlerts(drainedRouteAlerts[sentRouteCount:])
+		}
 	}
 	recordNotificationDelivery(batch, err, time.Now())
 }

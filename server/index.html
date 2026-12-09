@@ -576,13 +576,14 @@
 
         <div v-show="trendMode==='route'">
           <div v-if="allNodeRoutes(detailNode).length" class="route-cards">
-            <div v-for="rt in allNodeRoutes(detailNode)" :key="rt.carrier+'-'+rt.ip_version" class="route-card">
+            <div v-for="(rt,ridx) in allNodeRoutes(detailNode)" :key="rt.carrier+'-'+(rt.ip_version||'v4')+'-'+(rt.label||ridx)" class="route-card">
               <div class="route-card-head">
                 <span class="route-card-title">{{ rt.label || carrierName(rt.carrier) }} <span class="v-badge" :class="rt.ip_version||'v4'">{{ (rt.ip_version||'v4').toUpperCase() }}</span></span>
                 <span class="route-tag" :class="routeTierClass(rt.line)"><span class="dot"></span>{{ rt.line==='UNKNOWN'?'待识别':rt.line }}</span>
               </div>
               <div class="mono" style="font-size:11px;color:var(--muted)">
                 <div v-if="rt.prev_line">上次线路：{{ rt.prev_line }} → {{ rt.line }} ({{ rt.changed_at ? new Date(rt.changed_at*1000).toLocaleString() : '' }})</div>
+                <div v-if="rt.candidate_line && rt.candidate_hits" style="color:var(--orange)">待确认变动：{{ rt.candidate_line }}（{{ rt.candidate_hits }}/{{ rt.confirm_count||2 }}）</div>
                 <div>最近探测：{{ rt.checked_at ? new Date(rt.checked_at*1000).toLocaleString() : '待探测' }}</div>
               </div>
               <div v-if="rt.hops && rt.hops.length" class="route-hops">

@@ -149,7 +149,7 @@
         <section class="panel section">
           <div class="section-head">
             <div><div class="section-title">三网回程线路探测与变动检测</div><div class="section-note">自动识别 CN2 GIA / CN2 GT / 163 / 9929 / CUG VIP / 4837 / CMIN2 / CMI / CMNET，并在路由切换时记录历史与推送 TG</div></div>
-            <div class="row"><button class="btn btn-soft btn-sm" type="button" @click="openReturnRoutePicker">选择检测机器 ({{ returnRouteSelectedCount }} / {{ cfg.nodes.length }})</button><button class="btn btn-soft btn-sm" type="button" @click="addReturnRouteTarget">＋ 新增回程目标</button><button class="btn btn-soft btn-sm" type="button" @click="clearReturnRouteHistory">清空变动历史</button></div>
+            <div class="row"><button class="btn btn-soft btn-sm" type="button" @click="openReturnRoutePicker">选择检测机器 ({{ returnRouteSelectedCount }} / {{ cfg.nodes.length }})</button><button class="btn btn-soft btn-sm" type="button" @click="resetDefaultRouteTargets">预设推荐静态IP</button><button class="btn btn-soft btn-sm" type="button" @click="addReturnRouteTarget">＋ 新增回程目标</button><button class="btn btn-soft btn-sm" type="button" @click="clearReturnRouteHistory">清空变动历史</button></div>
           </div>
           <div class="notify-rule" :class="{enabled:cfg.return_route.enabled}" style="margin-bottom:12px">
             <div class="row" style="justify-content:space-between">
@@ -179,6 +179,7 @@
               </div>
             </div>
           </div>
+          <div v-if="hasDynamicRouteHost" class="note warn" style="margin-bottom:10px">检测到回程目标包含动态 CDN 域名（zstaticcdn.com），海外 DNS 解析可能串网导致误判（例如移动目标被解析到电信/联通 IP），建议点击右上角「预设推荐静态IP」并保存配置。</div>
           <div v-if="cfg.return_route.targets.length" class="ping-list">
             <article v-for="(rt,idx) in cfg.return_route.targets" :key="idx" class="ping-card" :class="{'disabled-card':!rt.enabled}">
               <div class="ping-top">
@@ -191,7 +192,7 @@
               <div class="form-grid" style="grid-template-columns:80px 1fr 1.4fr 86px;gap:8px">
                 <label class="field" style="margin:0"><span class="label">运营商</span><select class="select" v-model="rt.carrier"><option value="CT">电信</option><option value="CU">联通</option><option value="CM">移动</option></select></label>
                 <label class="field" style="margin:0"><span class="label">标签</span><input class="input" v-model.trim="rt.label" placeholder="电信回程"></label>
-                <label class="field" style="margin:0"><span class="label">探测目标 IP/域名</span><input class="input mono" v-model.trim="rt.host" placeholder="gd-ct-v4.ip.zstaticcdn.com"></label>
+                <label class="field" style="margin:0"><span class="label">探测目标 IP/域名</span><input class="input mono" v-model.trim="rt.host" placeholder="58.60.188.222:80"></label>
                 <label class="field" style="margin:0"><span class="label">协议</span><select class="select" v-model="rt.ip_version"><option value="v4">V4</option><option value="v6">V6</option></select></label>
               </div>
             </article>
@@ -210,7 +211,7 @@
               <div class="notify-rule" :class="{enabled:cfg.telegram.notify_expiry}"><label class="toggle"><input type="checkbox" v-model="cfg.telegram.notify_expiry"><b>到期提醒</b></label><label class="field"><span class="label">提前多少天提醒（包括到期当天）</span><input class="input" type="number" min="1" max="365" :disabled="!cfg.telegram.notify_expiry" v-model.number="cfg.telegram.expiry_reminder_days"></label></div>
               <div class="notify-rule" :class="{enabled:cfg.return_route.enabled && cfg.return_route.notify_change}">
                 <label class="toggle"><input type="checkbox" v-model="cfg.return_route.notify_change" :disabled="!cfg.return_route.enabled"><b>三网回程线路变动通知</b></label>
-                <div class="section-note" style="margin-top:10px">{{ cfg.return_route.enabled ? '已开启回程探测，连续 '+cfg.return_route.confirm_count+' 次确认变动后自动推送 TG' : '需先在「Ping」页面开启三网回程线路探测' }}</div>
+                <div class="section-note" style="margin-top:10px">{{ cfg.return_route.enabled ? '已开启回程探测，连续 '+cfg.return_route.confirm_count+' 次确认变动后自动推送 TG' : '需先在「Ping & 回程」页面开启三网回程线路探测' }}</div>
               </div>
             </div>
             <div class="section-note">修改后点击右上角“保存并下发”，再发送测试消息。Token 保存后不回显；到期提醒每天最多一次。</div>
@@ -321,9 +322,9 @@ createApp({setup(){
     interval_seconds:[5,10,30,60].includes(Number(p.interval_seconds))?Number(p.interval_seconds):60
   });
   const defaultRouteTargets=()=>[
-    {carrier:'CT',label:'电信回程',host:'gd-ct-v4.ip.zstaticcdn.com',ip_version:'v4',enabled:true,node_ids:null},
-    {carrier:'CU',label:'联通回程',host:'gd-cu-v4.ip.zstaticcdn.com',ip_version:'v4',enabled:true,node_ids:null},
-    {carrier:'CM',label:'移动回程',host:'gd-cm-v4.ip.zstaticcdn.com',ip_version:'v4',enabled:true,node_ids:null}
+    {carrier:'CT',label:'电信回程',host:'58.60.188.222:80',ip_version:'v4',enabled:true,node_ids:null},
+    {carrier:'CU',label:'联通回程',host:'210.21.196.6:80',ip_version:'v4',enabled:true,node_ids:null},
+    {carrier:'CM',label:'移动回程',host:'120.196.165.24:80',ip_version:'v4',enabled:true,node_ids:null}
   ];
   const normalizeReturnRoute=(rr={})=>({
     enabled:!!rr.enabled,
@@ -554,6 +555,8 @@ createApp({setup(){
     if(added){dirty.value=true;showToast(`已添加 ${added} 个 ${ver.toUpperCase()} 预设目标`)}else showToast('预设目标已存在',false);
   };
   const removePing=i=>{cfg.ping_tasks.splice(i,1);dirty.value=true};
+  const hasDynamicRouteHost=computed(()=>(cfg.return_route.targets||[]).some(t=>t.enabled!==false&&/zstaticcdn\.com/i.test(String(t.host||''))));
+  const resetDefaultRouteTargets=()=>{cfg.return_route.targets=defaultRouteTargets();dirty.value=true;showToast('已填充推荐三网静态 IP，请点击右上角「保存配置」生效')};
   const addReturnRouteTarget=()=>{cfg.return_route.targets.push({carrier:'CT',label:'电信回程',host:'',ip_version:'v4',enabled:true,node_ids:null});dirty.value=true};const clearReturnRouteHistory=async()=>{if(!authHeader)return;if(!confirm('确定清空所有机器的三网回程变动历史记录吗？'))return;try{const r=await fetch('/api/admin/return_route_history/clear',{method:'POST',headers:{Authorization:authHeader}});if(!r.ok)throw new Error('清空失败：'+r.status);showToast('已清空回程变动历史记录')}catch(e){showToast(e.message,false)}};
   const removeReturnRouteTarget=i=>{cfg.return_route.targets.splice(i,1);dirty.value=true};
   const pingNodeSelected=(t,id)=>t?.node_ids===null||t?.node_ids?.includes(id);
@@ -575,7 +578,7 @@ createApp({setup(){
   const beforeUnload=e=>{if(dirty.value){e.preventDefault();e.returnValue=''}};
   onMounted(()=>{applyTheme();autoLogin();window.addEventListener('beforeunload',beforeUnload)});
   onUnmounted(()=>{clearInterval(runtimeTimer);window.removeEventListener('beforeunload',beforeUnload);if(sortable)sortable.destroy()});
-  return{backupBusy,pushingUpdate,triggerAgentUpdate,downloadFullBackup,uploadRestoreBackup,groupManager,groupCount,openGroupManager,closeGroupManager,addCustomGroup,moveGroupItem,sortGroupItems,commitGroupManager,isNodeNotifyEnabled,toggleNodeNotify,enableAllNodeNotify,disableAllNodeNotify,setFilteredNodeNotify,invertFilteredNodeNotify,applyBulkNotify,notificationGroupFilter,notificationStateFilter,tcpBlockPicker,tcpBlockNodeSelected,tcpBlockSelectedCount,toggleTCPBlockNode,openTCPBlockPicker,closeTCPBlockPicker,filteredTCPBlockNodes,selectAllTCPBlockNodes,clearTCPBlockNodes,setFilteredTCPBlockNodes,returnRoutePicker,returnRouteNodeSelected,returnRouteSelectedCount,toggleReturnRouteNode,openReturnRoutePicker,closeReturnRoutePicker,filteredReturnRouteNodes,selectAllReturnRouteNodes,clearReturnRouteNodes,setFilteredReturnRouteNodes,trafficEditor,trafficNode,trafficDate,openTraffic,closeTraffic,saveTraffic,notificationRules,notificationNodes,notificationNodeSearch,notificationLogs,notificationLogLoading,notificationLogError,notificationNodeName,notificationKind,testingTelegram,loadNotificationLog,clearNotificationLog,authed,loginUser,loginPass,loginLoading,loginError,theme,tab,dirty,saving,toast,runtime,cfg,navItems,pageMeta,nodeKeyword,nodeGroup,nodeStatus,nodeSort,nodePage,nodePageSize,selectedIds,bulkGroup,bulkPosition,nodeEditor,renewEditor,pingPicker,nodeGroups,filteredNodes,pagedNodes,nodePages,canDrag,pageAllSelected,expiringNodes,attentionNodes,filteredPingNodes,doLogin,logout,reloadConfig,saveConfig,toggleTheme,switchTab,historyRuntimeText,formatBytes,runtimeNode,isNodeOnline,isNodeTCPBlocked,isNodeExpiring,lastSeen,attentionReason,expireText,expireTone,renewalStatus,absolutePosition,addNode,editNode,closeNodeEditor,commitNodeEditor,duplicateNode,deleteNode,randomToken,togglePageSelection,applyBulkGroup,openRenewal,applyBulkRenewal,moveSelected,deleteSelected,applyCurrentSort,deployCmd,copyDeploy,exportNodes,importNodes,addPing,addPresetPing,removePing,addReturnRouteTarget,removeReturnRouteTarget,pingSelectedCount,pingNodeSelected,togglePingNode,openPingPicker,closePingPicker,selectAllPingNodes,clearPingNodes,testTelegram};
+  return{backupBusy,pushingUpdate,triggerAgentUpdate,downloadFullBackup,uploadRestoreBackup,groupManager,groupCount,openGroupManager,closeGroupManager,addCustomGroup,moveGroupItem,sortGroupItems,commitGroupManager,isNodeNotifyEnabled,toggleNodeNotify,enableAllNodeNotify,disableAllNodeNotify,setFilteredNodeNotify,invertFilteredNodeNotify,applyBulkNotify,notificationGroupFilter,notificationStateFilter,tcpBlockPicker,tcpBlockNodeSelected,tcpBlockSelectedCount,toggleTCPBlockNode,openTCPBlockPicker,closeTCPBlockPicker,filteredTCPBlockNodes,selectAllTCPBlockNodes,clearTCPBlockNodes,setFilteredTCPBlockNodes,returnRoutePicker,returnRouteNodeSelected,returnRouteSelectedCount,toggleReturnRouteNode,openReturnRoutePicker,closeReturnRoutePicker,filteredReturnRouteNodes,selectAllReturnRouteNodes,clearReturnRouteNodes,setFilteredReturnRouteNodes,trafficEditor,trafficNode,trafficDate,openTraffic,closeTraffic,saveTraffic,notificationRules,notificationNodes,notificationNodeSearch,notificationLogs,notificationLogLoading,notificationLogError,notificationNodeName,notificationKind,testingTelegram,loadNotificationLog,clearNotificationLog,authed,loginUser,loginPass,loginLoading,loginError,theme,tab,dirty,saving,toast,runtime,cfg,navItems,pageMeta,nodeKeyword,nodeGroup,nodeStatus,nodeSort,nodePage,nodePageSize,selectedIds,bulkGroup,bulkPosition,nodeEditor,renewEditor,pingPicker,nodeGroups,filteredNodes,pagedNodes,nodePages,canDrag,pageAllSelected,expiringNodes,attentionNodes,filteredPingNodes,doLogin,logout,reloadConfig,saveConfig,toggleTheme,switchTab,historyRuntimeText,formatBytes,runtimeNode,isNodeOnline,isNodeTCPBlocked,isNodeExpiring,lastSeen,attentionReason,expireText,expireTone,renewalStatus,absolutePosition,addNode,editNode,closeNodeEditor,commitNodeEditor,duplicateNode,deleteNode,randomToken,togglePageSelection,applyBulkGroup,openRenewal,applyBulkRenewal,moveSelected,deleteSelected,applyCurrentSort,deployCmd,copyDeploy,exportNodes,importNodes,addPing,addPresetPing,removePing,hasDynamicRouteHost,resetDefaultRouteTargets,addReturnRouteTarget,removeReturnRouteTarget,pingSelectedCount,pingNodeSelected,togglePingNode,openPingPicker,closePingPicker,selectAllPingNodes,clearPingNodes,testTelegram};
 }}).mount('#app');
 </script>
 </body>

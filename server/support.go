@@ -281,6 +281,7 @@ func hotPushAllAgentsWithUpdate(forceUpdate bool) {
 	}
 	mapMutex.Unlock()
 	prunePingStateForNodes(nodeNameMap)
+	routeMonitor.pruneNodes(nodeNameMap)
 	invalidateCardPingCache()
 	invalidateTrendCache()
 

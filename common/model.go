@@ -33,14 +33,17 @@ type ReturnRouteConfig struct {
 }
 
 type ReturnRouteResult struct {
-	Carrier   string   `json:"carrier"`
-	Label     string   `json:"label"`
-	IPVersion string   `json:"ip_version,omitempty"`
-	Line      string   `json:"line"`
-	PrevLine  string   `json:"prev_line,omitempty"`
-	ChangedAt int64    `json:"changed_at,omitempty"`
-	CheckedAt int64    `json:"checked_at,omitempty"`
-	Hops      []string `json:"hops,omitempty"`
+	Carrier       string   `json:"carrier"`
+	Label         string   `json:"label"`
+	IPVersion     string   `json:"ip_version,omitempty"`
+	Line          string   `json:"line"`
+	PrevLine      string   `json:"prev_line,omitempty"`
+	ChangedAt     int64    `json:"changed_at,omitempty"`
+	CheckedAt     int64    `json:"checked_at,omitempty"`
+	CandidateLine string   `json:"candidate_line,omitempty"`
+	CandidateHits int      `json:"candidate_hits,omitempty"`
+	ConfirmCount  int      `json:"confirm_count,omitempty"`
+	Hops          []string `json:"hops,omitempty"`
 }
 
 type NodeConfig struct {
@@ -84,15 +87,15 @@ type CardPingStatus struct {
 	IPVersion       string     `json:"ip_version,omitempty"`
 	IntervalSeconds int        `json:"interval_seconds,omitempty"`
 	History60       []*float64 `json:"history_60"`
-	HistoryLoss60  []*float64 `json:"history_loss_60"`
-	HistoryStart   int64      `json:"history_start"`
-	SampleMinutes  int        `json:"sample_minutes"`
-	SuccessMinutes int        `json:"success_minutes"`
-	CurrentAt      int64      `json:"current_at"`
-	HasCurrent     bool       `json:"has_current"`
-	AvgDelay1H     float64    `json:"avg_delay_1h"`
-	LossRate1H     float64    `json:"loss_rate_1h"`
-	CurrentDelay   float64    `json:"current_delay"`
+	HistoryLoss60   []*float64 `json:"history_loss_60"`
+	HistoryStart    int64      `json:"history_start"`
+	SampleMinutes   int        `json:"sample_minutes"`
+	SuccessMinutes  int        `json:"success_minutes"`
+	CurrentAt       int64      `json:"current_at"`
+	HasCurrent      bool       `json:"has_current"`
+	AvgDelay1H      float64    `json:"avg_delay_1h"`
+	LossRate1H      float64    `json:"loss_rate_1h"`
+	CurrentDelay    float64    `json:"current_delay"`
 }
 
 type ServerStatus struct {
